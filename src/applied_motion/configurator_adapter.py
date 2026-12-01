@@ -2,26 +2,21 @@
 # SPDX-License-Identifier: MIT
 """Applied-motion registration adapter for the configurator kernel."""
 
-from pathlib import Path
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any, cast
 
 from configurator import (
     COMPAT,
-    BuilderError,
     ComponentView,
-    Configurator,
     Registration,
-    Registry,
-    ValidationError,
     ValidationMode,
 )
 
-from applied_motion.config import GantryConfig
 from applied_motion.applied_motion import Gantry
 from applied_motion.gantry_factory import (
     GantryConstruction,
-    _build_fposbapi_from_gcfg,
-    _build_modbus_from_gcfg,
+    _build_fposbapi_gantry,
+    _build_modbus_gantry,
 )
 
 _SUPPORTED_ROOT_SPEC_VERSION = "4.0"
@@ -36,10 +31,10 @@ def build_gantry_from_view(
     resolver: Any = None,
     runtime: Any = None,
 ) -> GantryConstruction | Gantry:
-    """Build a gantry construction from a validated configurator view.
+    """Build a gantry from the provider-selected component data.
 
     Args:
-        view: Validated configurator view for one ``gantry`` component.
+        view: Configurator-selected view for one ``gantry`` component.
         mode: Configurator validation mode, accepted for builder protocol
             compatibility.
         options: Configurator build options, accepted for builder protocol
@@ -50,26 +45,34 @@ def build_gantry_from_view(
             absent, the compatibility builder returns a construction bundle.
 
     Returns:
-        Existing applied-motion construction bundle containing axes,
-        concurrent-axis configuration, and backend ownership.
+        Applied-motion gantry instance when called by a runtime, otherwise a
+        construction bundle containing axes, concurrency, and backend ownership.
 
     Raises:
         ValueError: If the view is not a gantry component or its backend is
             unsupported by the existing applied-motion factory.
     """
     _ = mode, resolver
-    if view.component_type != "gantry":
-        raise ValueError(f"Expected a gantry component, got {view.component_type!r}")
-
-    gantry_config = GantryConfig(_adapt_gantry_source(view, options), view.name)
-    if gantry_config.backend == "modbus":
-        construction = _build_modbus_from_gcfg(gantry_config)
-    elif gantry_config.backend == "fposbapi":
-        construction = _build_fposbapi_from_gcfg(gantry_config)
+    component, backend, axes_cfg, axis_order, concurrent_axes = _validated_gantry_data(view, options)
+    if backend == "modbus":
+        construction = _build_modbus_gantry(
+            axes_cfg=axes_cfg,
+            axis_order=axis_order,
+            concurrent_axis_names=concurrent_axes,
+        )
+    elif backend == "fposbapi":
+        interface = component["interface"]
+        if not isinstance(interface, Mapping):
+            raise ValueError("FPosBAPI config must contain an 'interface' mapping")
+        construction = _build_fposbapi_gantry(
+            interface=interface,
+            axes_cfg=axes_cfg,
+            concurrent_axis_names=concurrent_axes,
+        )
         if options is not None and options.get("run_referencing") is True:
             construction.backend.home(construction.axes)
     else:
-        raise ValueError(f"Unsupported backend: {gantry_config.backend!r}")
+        raise ValueError(f"Unsupported backend: {backend!r}")
     if runtime is None:
         return construction
     return Gantry._from_construction(construction, runtime)
@@ -91,6 +94,49 @@ def validate_gantry_view(
         ValueError: If the selected component has an unsupported version or
             does not satisfy the applied-motion configuration contract.
     """
+    _validated_gantry_data(view, options)
+
+
+def _validated_gantry_data(
+    view: ComponentView,
+    options: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], str, Mapping[str, Any], list[str], list[str] | None]:
+    """Validate selected gantry data and return values needed by its builder.
+
+    Args:
+        view: Selected Configurator view for a gantry component.
+        options: Optional application-level build options.
+
+    Returns:
+        Adapted component data, backend name, axis mapping, homing order, and
+        optional concurrent-axis names.
+
+    Raises:
+        ValueError: If versions, component fields, or backend-specific values
+            are invalid.
+    """
+    _validate_gantry_view(view)
+    component = _adapt_gantry_data(view.data, options)
+    backend = _validate_backend_name(component.get("backend", "modbus"))
+
+    axes_cfg = component.get("axes")
+    if not isinstance(axes_cfg, Mapping):
+        raise ValueError(f"Config component {view.name!r} must contain an 'axes' mapping")
+
+    axis_order = _validate_axis_references(component.get("axis_order", list(axes_cfg)), "axis_order", axes_cfg)
+    concurrent_raw = component.get("concurrent_axes")
+    concurrent_axes = _validate_axis_references(concurrent_raw, "concurrent_axes", axes_cfg) if concurrent_raw else None
+
+    if backend == "modbus":
+        _validate_modbus_axes(axes_cfg)
+    else:
+        _validate_fposbapi_component(component, axes_cfg)
+
+    return component, backend, axes_cfg, axis_order, concurrent_axes
+
+
+def _validate_gantry_view(view: ComponentView) -> None:
+    """Validate the selected component identity and supported schema versions."""
     if view.component_type != "gantry":
         raise ValueError(f"Expected a gantry component, got {view.component_type!r}")
     root_version = view.root.get("spec_version")
@@ -101,23 +147,85 @@ def validate_gantry_view(
         raise ValueError(
             f"Unsupported component_spec_version: {component_version}. Expected {_SUPPORTED_COMPONENT_SPEC_VERSION}"
         )
-    GantryConfig(_adapt_gantry_source(view, options), view.name)
 
 
-def _adapt_gantry_source(view: ComponentView, options: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Copy a selected source and adapt legacy axis names without mutation."""
-    root = dict(view.root)
-    components = root.get("components")
-    if not isinstance(components, Mapping):
-        return root
-    component = components.get(view.name)
-    if not isinstance(component, Mapping):
-        return root
+def _validate_backend_name(backend: Any) -> str:
+    """Return a supported backend name or raise for unsupported values."""
+    if not isinstance(backend, str) or backend not in {"modbus", "fposbapi"}:
+        raise ValueError(f'Unsupported backend: {backend!r}. Expected "modbus" or "fposbapi".')
+    return backend
 
+
+def _validate_axis_names(value: Any, field_name: str) -> list[str]:
+    """Return a list of axis names after validating its element types."""
+    if not isinstance(value, list) or not all(isinstance(axis_name, str) for axis_name in value):
+        raise ValueError(f"Config {field_name} must be a list of axis-name strings")
+    return cast(list[str], value)
+
+
+def _validate_axis_references(value: Any, field_name: str, axes_cfg: Mapping[str, Any]) -> list[str]:
+    """Validate an axis-name list and ensure each name exists in the axis map."""
+    axis_names = _validate_axis_names(value, field_name)
+    unknown_axis_order = [axis_name for axis_name in axis_names if axis_name not in axes_cfg]
+    if unknown_axis_order:
+        raise ValueError(f"Config {field_name} references unknown axes: {unknown_axis_order}")
+    return axis_names
+
+
+def _validate_modbus_axes(axes_cfg: Mapping[str, Any]) -> None:
+    """Validate the per-axis fields required by the Modbus backend."""
+    for axis_name, axis_cfg in axes_cfg.items():
+        if not isinstance(axis_cfg, Mapping):
+            raise ValueError(f"Axis config for {axis_name!r} must be a dict")
+        if not isinstance(axis_cfg.get("name"), str):
+            raise ValueError(f"Modbus axis {axis_name!r} must define string field 'name'")
+        if not isinstance(axis_cfg.get("ip"), str):
+            raise ValueError(f"Modbus axis {axis_name!r} must define string field 'ip'")
+
+
+def _validate_fposbapi_component(component: Mapping[str, Any], axes_cfg: Mapping[str, Any]) -> None:
+    """Validate the interface and per-axis fields required by FPosBAPI."""
+    interface = component.get("interface")
+    if not isinstance(interface, Mapping):
+        raise ValueError("FPosBAPI config must contain an 'interface' mapping")
+    if not isinstance(interface.get("ip"), str):
+        raise ValueError("FPosBAPI interface must define string field 'ip'")
+    if "port" in interface and not isinstance(interface["port"], int):
+        raise ValueError("FPosBAPI interface 'port' must be an int")
+    if (
+        "timeout" in interface
+        and interface["timeout"] is not None
+        and not isinstance(interface["timeout"], (int, float))
+    ):
+        raise ValueError("FPosBAPI interface 'timeout' must be numeric or null")
+    _validate_fposbapi_axes(axes_cfg)
+
+
+def _validate_fposbapi_axes(axes_cfg: Mapping[str, Any]) -> None:
+    """Validate the per-axis fields required by FPosBAPI."""
+    for axis_name, axis_cfg in axes_cfg.items():
+        if not isinstance(axis_cfg, Mapping):
+            raise ValueError(f"Axis config for {axis_name!r} must be a dict")
+        if not isinstance(axis_cfg.get("name"), str):
+            raise ValueError(f"FPosBAPI axis {axis_name!r} must define string field 'name'")
+        if not isinstance(axis_cfg.get("index"), int):
+            raise ValueError(f"FPosBAPI axis {axis_name!r} must define int field 'index'")
+
+
+def _adapt_gantry_data(component: Mapping[str, Any], options: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Copy selected gantry data and adapt legacy axis names without mutation.
+
+    Args:
+        component: Configurator-selected component mapping.
+        options: Optional build options.
+
+    Returns:
+        A copied component mapping with axis identity/referencing overrides.
+    """
     adapted_component = dict(component)
     axes = adapted_component.get("axes")
     if isinstance(axes, Mapping):
-        adapted_axes = {}
+        adapted_axes: dict[str, Any] = {}
         for axis_name, axis_config in axes.items():
             if isinstance(axis_config, Mapping):
                 adapted_axis = dict(axis_config)
@@ -129,9 +237,7 @@ def _adapt_gantry_source(view: ComponentView, options: Mapping[str, Any] | None)
                 adapted_axes[axis_name] = axis_config
         adapted_component["axes"] = adapted_axes
 
-    root["components"] = dict(components)
-    root["components"][view.name] = adapted_component
-    return root
+    return adapted_component
 
 
 def gantry_registration() -> Registration:
@@ -149,35 +255,6 @@ def gantry_registration() -> Registration:
         validator=validate_gantry_view,
         cleanup=close_gantry_construction,
     )
-
-
-def build_gantry_from_config(source: Mapping[str, Any] | str | Path, name: str = "gantry_1") -> GantryConstruction:
-    """Build a gantry through the canonical configurator bootstrap.
-
-    Args:
-        source: Configuration mapping, JSON string, or JSON file path.
-        name: Named gantry component to select.
-
-    Returns:
-        Gantry construction bundle produced by the registered builder.
-
-    Raises:
-        ValueError: If a legacy selected component has an unsupported backend.
-        configurator.ConfiguratorError: If loading, selection, validation, or
-            construction fails.
-    """
-    try:
-        result = Configurator.bootstrap(
-            source,
-            name,
-            Registry.compose(gantry_registration()),
-            options={"legacy_component_types": {name: "gantry"}},
-        )
-    except (BuilderError, ValidationError) as exc:
-        if isinstance(exc.cause, ValueError):
-            raise exc.cause  # noqa: B904
-        raise
-    return result.instance
 
 
 def close_gantry_construction(instance: Any) -> None:

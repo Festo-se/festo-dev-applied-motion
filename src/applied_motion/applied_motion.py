@@ -8,7 +8,6 @@ for sequential or concurrent positioning.
 
 Pass ``config=...`` to [`Gantry`][applied_motion.applied_motion.Gantry] to instantiate the correct backend
 automatically from a JSON configuration dict or file.
-[`Gantry.from_config`][applied_motion.applied_motion.Gantry.from_config] is a convenience wrapper around that constructor path.
 """
 
 from typing import Iterator, TypedDict, TypeAlias
@@ -217,27 +216,6 @@ class Gantry:
         instance._registry_owner = False
         instance._closed = False
         return instance
-
-    @classmethod
-    def from_config(
-        cls,
-        config: dict | str | Path,
-        name: str = "gantry_1",
-        registry: RuntimeRegistry | None = None,
-        run_referencing: bool | None = None,
-    ) -> "Gantry":
-        """Instantiate a [`Gantry`][applied_motion.applied_motion.Gantry] from a configuration dict or JSON file.
-
-        Args:
-            config: Parsed configuration mapping or JSON file path.
-            name: Component name to load from config.
-            registry: Optional shared runtime to join.
-            run_referencing: Optional override applied to all configured axes.
-
-        Returns:
-            Initialised [`Gantry`][applied_motion.applied_motion.Gantry] instance.
-        """
-        return cls(config=config, name=name, registry=registry, run_referencing=run_referencing)
 
     def __repr__(self) -> str:
         """Return an unambiguous string representation of the gantry."""

@@ -103,21 +103,20 @@ class TestJogTuiSubcommand:
 
 
 class TestDispatchMotionCommand:
-    def test_connect_gantry_uses_canonical_configurator_adapter(self, monkeypatch):
-        construction = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
-        construction.axes = {"X": object()}
-        construction.concurrent_axes = None
-        construction.backend = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
+    def test_connect_gantry_uses_public_config_constructor(self, monkeypatch):
         fake_gantry = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
-        adapter_calls = []
+        constructor_calls = []
 
-        monkeypatch.setattr(cli, "build_gantry_from_config", lambda path, name: adapter_calls.append((path, name)) or construction)
-        monkeypatch.setattr(cli, "Gantry", lambda **kwargs: fake_gantry)
+        def fake_constructor(**kwargs):
+            constructor_calls.append(kwargs)
+            return fake_gantry
+
+        monkeypatch.setattr(cli, "Gantry", fake_constructor)
 
         result = cli._connect_gantry(Path("gantry.json"), "gantry_1")
 
         assert result is fake_gantry
-        assert adapter_calls == [(Path("gantry.json"), "gantry_1")]
+        assert constructor_calls == [{"config": Path("gantry.json"), "name": "gantry_1"}]
 
     def test_configure_logging_disables_logging_when_off(self, monkeypatch):
         from applied_motion.cli import logging_utils
