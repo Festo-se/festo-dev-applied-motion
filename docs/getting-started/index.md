@@ -77,11 +77,13 @@ For direct-drive setups, configure each axis with `name` and `ip`, and set backe
 
 ```json title="my-modbus-gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "modbus",
                 "axes": {
                     "X": {"name": "X", "ip": "192.168.0.100"},
@@ -117,11 +119,13 @@ A minimal three-axis FPosBAPI config looks like this:
 
 ```json title="my-gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "fposbapi",
                 "interface": {
                     "type": "tcp/ip",

@@ -26,12 +26,14 @@ The config file (`gantry-config.json`):
 
 ```json title="gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "system_config": {"metadata": {}},
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "fposbapi",
                 "interface": {
                     "type": "tcp/ip",

@@ -231,18 +231,20 @@ established internally and exposed as `gantry.registry`.
 | `axis_order` | No | Not used to construct or limit axes. FPosBAPI's coordinated `home()` uses one PLC command, and `move_to()` follows the caller's movement deque. |
 | `concurrent_axes` | No | List of axis names allowed to move simultaneously, or `null`. |
 
-### Full config file layout (spec version 3.0)
+### Full config file layout (root spec version 4.0; gantry component version 3.0)
 
 The constructor also accepts the full Festo component config schema used in production:
 
 ```json title="gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "system_config": {"metadata": {}},
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "fposbapi",
                 "interface": {
                     "type": "tcp/ip",

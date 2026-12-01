@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:festo:applied-motion:gantry:3.0",
+  "title": "Applied Motion gantry component 3.0",
+  "type": "object",
+  "required": ["component_class", "component_spec_version"],
+  "properties": {
+    "component_class": {"const": "gantry"},
+    "component_spec_version": {"const": "3.0"},
+    "axes": {"type": "object"},
+    "axis_order": {"type": "array", "items": {"type": "string"}},
+    "concurrent_axes": {
+      "oneOf": [
+        {"type": "array", "items": {"type": "string"}},
+        {"type": "null"}
+      ]
+    },
+    "interface": {"type": "object"}
+  },
+  "additionalProperties": true
+}

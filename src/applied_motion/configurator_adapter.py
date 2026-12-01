@@ -9,6 +9,7 @@ from configurator import (
     COMPAT,
     ComponentView,
     Registration,
+    SchemaResource,
     ValidationMode,
 )
 
@@ -251,6 +252,11 @@ def gantry_registration() -> Registration:
         name="gantry",
         component_type="gantry",
         schema_versions=frozenset({_SUPPORTED_COMPONENT_SPEC_VERSION}),
+        schema_resource=SchemaResource(
+            "urn:festo:applied-motion:gantry:3.0",
+            "applied_motion",
+            "data/schemas/gantry-3.0.schema.json",
+        ),
         builder=build_gantry_from_view,
         validator=validate_gantry_view,
         cleanup=close_gantry_construction,

@@ -22,11 +22,13 @@ Config example:
 
 ```json title="modbus-gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "modbus",
                 "axes": {
                     "X": {"name": "X", "ip": "192.168.0.100"},

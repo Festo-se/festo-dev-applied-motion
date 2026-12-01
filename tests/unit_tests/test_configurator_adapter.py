@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the applied-motion configurator registration adapter."""
 
+import json
+from dataclasses import replace
+from importlib.resources import files
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from configurator import ComponentView
+from configurator import COMPAT, STRICT, ComponentView, Configurator, Registry, ValidationError
 
 from applied_motion.configurator_adapter import (
     build_gantry_from_view,
@@ -97,6 +100,61 @@ def test_gantry_registration_binds_gantry_builder():
     assert registration.cleanup is close_gantry_construction
     assert registration.validator is validate_gantry_view
     assert registration.schema_versions == frozenset({"3.0"})
+    assert registration.schema_resource is not None
+    schema_resource = files(registration.schema_resource.package).joinpath(
+        *registration.schema_resource.path.split("/")
+    )
+    assert json.loads(schema_resource.read_text(encoding="utf-8"))["$id"] == registration.schema_resource.schema_id
+
+
+def test_strict_dispatch_rejects_gantry_schema_mismatch_before_building():
+    built = []
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+    )
+    source = {
+        "spec_version": "4.0",
+        "components": {
+            "gantry_1": {
+                "component_type": "gantry",
+                "component_class": "plc",
+                "component_spec_version": "3.0",
+                "axes": {"X": {"name": "X", "ip": "192.168.0.193"}},
+            }
+        },
+    }
+
+    with pytest.raises(ValidationError) as error:
+        Configurator.bootstrap(source, "gantry_1", Registry([registration]), validation_mode=STRICT)
+
+    assert error.value.code == "SCHEMA_VALIDATION_FAILED"
+    assert error.value.path == "components.gantry_1.component_class"
+    assert built == []
+
+
+def test_compat_dispatch_does_not_apply_provider_schema():
+    built = []
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+    )
+    source = {
+        "spec_version": "4.0",
+        "components": {
+            "gantry_1": {
+                "component_type": "gantry",
+                "component_class": "plc",
+                "component_spec_version": "3.0",
+                "axes": {"X": {"name": "X", "ip": "192.168.0.193"}},
+            }
+        }
+    }
+
+    result = Configurator.bootstrap(source, "gantry_1", Registry([registration]), validation_mode=COMPAT)
+
+    assert result.components == ("gantry_1",)
+    assert built == ["gantry_1"]
 
 
 def test_gantry_registration_validates_without_opening_backend():
