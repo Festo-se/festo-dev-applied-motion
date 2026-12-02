@@ -20,7 +20,9 @@ with the FPosBAPI backend instead.
 """
 
 import logging
+from collections.abc import Mapping
 from math import inf
+from typing import cast
 
 from threading import Thread
 
@@ -28,6 +30,36 @@ from edcon.edrive.com_modbus import ComModbus
 from edcon.edrive.motion_handler import MotionHandler
 
 logger = logging.getLogger(__name__)
+
+_PROFILE_KEYS = ("acc_pct", "dec_pct")
+
+
+def _validated_profile(profile: object) -> dict[str, float]:
+    """Return the acceleration / deceleration overrides of a move profile.
+
+    Args:
+        profile: Mapping with optional ``acc_pct`` and ``dec_pct`` keys, each a
+            percentage of the drive's configured maximum, in (0, 100].
+
+    Returns:
+        The given overrides as floats.
+
+    Raises:
+        ValueError: If *profile* is not a mapping, has unknown keys, or a value
+            is not a number in (0, 100].
+    """
+    if not isinstance(profile, Mapping):
+        raise ValueError(f"profile must be a mapping with keys {_PROFILE_KEYS}, got {profile!r}")
+    unknown = [key for key in profile if key not in _PROFILE_KEYS]
+    if unknown:
+        raise ValueError(f"profile has unknown keys {unknown}; expected {_PROFILE_KEYS}")
+    overrides: dict[str, float] = {}
+    for key, value in cast(Mapping[str, object], profile).items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 100:
+            raise ValueError(f"profile {key!r} must be a percentage in (0, 100], got {value!r}")
+        overrides[key] = float(value)
+    return overrides
+
 
 # Drive parameter (PNU) reference — useful when extending move()/limit handling:
 #   working stroke: P1.1196.0.0, PNU 11298.0
@@ -347,10 +379,19 @@ class EdconAxis(MotionHandler):
                 - ``position_type`` (``str``): ``"absolute"`` for an absolute
                   target position or ``"relative"`` for a relative displacement.
                   When omitted the move is treated as **absolute**.
+                - ``profile`` (``Mapping``): optional ``acc_pct`` / ``dec_pct``
+                  acceleration and deceleration overrides in percent of the
+                  drive's configured maximum, applied for this move only.
 
         Returns:
             ``True`` if the motion task succeeded, ``False`` otherwise.
+
+        Raises:
+            ValueError: If ``profile`` is malformed (checked before any motion).
         """
+        profile = kwargs.pop("profile", None)
+        if profile is not None:
+            return self._move_with_profile(_validated_profile(profile), position, velocity, timeout, **kwargs)
         # TODO: check valid move parameters against internal set values
         # e.g. Position limit, velocity limit, acceleration limit, etc.
         # if not valid, raise exception
@@ -450,6 +491,41 @@ class EdconAxis(MotionHandler):
 
         logger.info("Axis '%s': motion task complete, result=%s", self.name, result)
         return result
+
+    def _move_with_profile(
+        self,
+        overrides: Mapping[str, float],
+        position: int | float,
+        velocity: int | float,
+        timeout: int | None,
+        **kwargs,
+    ) -> bool:
+        """Run [`move`][applied_motion.backends.edcon_axis.EdconAxis.move] with acceleration / deceleration overrides.
+
+        The overrides are written into the telegram before the move and go to
+        the drive with the position task; the previous values are restored
+        afterwards, also when the move fails or raises.
+
+        Args:
+            overrides: Validated ``acc_pct`` / ``dec_pct`` percentages.
+            position: Target position in mm.
+            velocity: Move velocity in mm/s.
+            timeout: Optional move time limit in seconds.
+            **kwargs: Remaining ``move`` keyword arguments.
+
+        Returns:
+            The result of the move.
+        """
+        saved_acc, saved_dec = self.over_acc, self.over_dec
+        try:
+            if "acc_pct" in overrides:
+                self.over_acc = overrides["acc_pct"]
+            if "dec_pct" in overrides:
+                self.over_dec = overrides["dec_pct"]
+            logger.debug("Axis '%s': move profile acc=%s%% dec=%s%%", self.name, self.over_acc, self.over_dec)
+            return self.move(position, velocity, timeout, **kwargs)
+        finally:
+            self.over_acc, self.over_dec = saved_acc, saved_dec
 
     def _check_overshoot(self, validated_position: int, absolute: bool) -> int:
         """Clamp *validated_position* to the device's stored SW limits.

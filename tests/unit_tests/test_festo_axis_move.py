@@ -30,6 +30,7 @@ from threading import Event
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+from edcon.profidrive.telegram111 import Telegram111
 
 from applied_motion.backends.edcon_axis import EdconAxis
 
@@ -302,3 +303,60 @@ class TestEdconAxisHome:
         axis.referencing_task.side_effect = lambda **kw: call_log.append("referencing_task")
         axis.home()
         assert call_log == ["acknowledge_faults", "enable_powerstage", "referencing_task"]
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.move(profile=...) — per-move acceleration / deceleration overrides
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisMoveProfile:
+    """``profile={"acc_pct": ..., "dec_pct": ...}`` lowers the drive's acceleration / deceleration for one move
+    (gentler start and landing, less overshoot and ringing). The overrides go to the drive with the position task
+    and are restored afterwards, so the next move without a profile runs at the previous values."""
+
+    def _make_profile_axis(self) -> EdconAxis:
+        axis = _make_move_axis()
+        axis.telegram = Telegram111()
+        axis.over_acc = 100.0
+        axis.over_dec = 100.0
+        return axis
+
+    def test_overrides_active_during_task_and_restored_after(self):
+        axis = self._make_profile_axis()
+        seen = []
+        axis.position_task.side_effect = lambda *a, **kw: seen.append((axis.over_acc, axis.over_dec)) or True
+
+        assert axis.move(position=50, velocity=100, profile={"acc_pct": 25, "dec_pct": 50}) is True
+
+        assert seen == [(25.0, 50.0)]
+        assert (axis.over_acc, axis.over_dec) == (100.0, 100.0)
+
+    def test_overrides_restored_when_task_raises(self):
+        axis = self._make_profile_axis()
+        axis.position_task.side_effect = RuntimeError("drive fault")
+
+        with pytest.raises(RuntimeError):
+            axis.move(position=50, velocity=100, profile={"acc_pct": 25})
+
+        assert (axis.over_acc, axis.over_dec) == (100.0, 100.0)
+
+    def test_overrides_apply_on_timeout_path(self):
+        axis = self._make_profile_axis()
+        seen = []
+        axis.position_task.side_effect = lambda *a, **kw: seen.append(axis.over_dec) or True
+
+        axis.move(position=50, velocity=100, timeout=5, profile={"dec_pct": 25})
+
+        assert seen == [25.0]
+        assert axis.over_dec == 100.0
+
+    @pytest.mark.parametrize(
+        "profile", [{"acc_pct": 0}, {"dec_pct": 150}, {"acc_pct": "25"}, {"jerk_pct": 10}, [25, 25]]
+    )
+    def test_invalid_profile_rejected_before_motion(self, profile):
+        axis = self._make_profile_axis()
+        with pytest.raises(ValueError, match="profile"):
+            axis.move(position=50, velocity=100, profile=profile)
+        axis.position_task.assert_not_called()
+        assert (axis.over_acc, axis.over_dec) == (100.0, 100.0)

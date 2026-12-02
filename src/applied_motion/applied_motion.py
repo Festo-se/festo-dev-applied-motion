@@ -30,10 +30,18 @@ logger = logging.getLogger(__name__)
 AxisMap: TypeAlias = dict[str, Axis]
 
 
+class MotionProfile(TypedDict, total=False):
+    """Per-move acceleration / deceleration overrides in percent of the drive maximum (Modbus axes)."""
+
+    acc_pct: float
+    dec_pct: float
+
+
 class _OptionalKinematicParams(TypedDict, total=False):
     """Optional kinematic parameters accepted by [`Axis.move`][applied_motion.backends.axis_protocol.Axis.move]."""
 
     position_type: str
+    profile: MotionProfile
 
 
 class KinematicParams(_OptionalKinematicParams):
