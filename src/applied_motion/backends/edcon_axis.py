@@ -373,7 +373,8 @@ class EdconAxis(MotionHandler):
         logger.debug("Axis '%s': processing move — clamped_position=%s", self.name, clamped_position)
         # A value that cannot be converted to drive units fails the move; there is no safe substitute target.
         try:
-            validated_position = int(self._valid_position(clamped_position, self.input_pos_unit))
+            # Round to the nearest drive unit: int() truncation sent e.g. 12.3459 mm as 12345 um instead of 12346.
+            validated_position = round(self._valid_position(clamped_position, self.input_pos_unit))
         except Exception as exc:
             logger.exception("Axis '%s': failed to validate position", self.name)
             raise ValueError(f"Axis '{self.name}': invalid position {position!r}: {exc}") from exc
@@ -383,6 +384,9 @@ class EdconAxis(MotionHandler):
         except Exception as exc:
             logger.exception("Axis '%s': failed to validate velocity", self.name)
             raise ValueError(f"Axis '{self.name}': invalid velocity {velocity!r}: {exc}") from exc
+        if validated_velocity < 1:
+            # e.g. 0.5 mm/s at 1 mm/s per drive unit was truncated to a velocity setpoint of 0
+            raise ValueError(f"Axis '{self.name}': velocity {velocity!r} is below 1 drive velocity unit")
         logger.debug(
             "Axis '%s': processing move — validated_position=%s  validated_velocity=%s",
             self.name,
