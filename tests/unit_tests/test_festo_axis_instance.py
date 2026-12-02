@@ -44,7 +44,8 @@ def _bare_axis(name: str = "TEST", ip: str = "192.168.0.1") -> EdconAxis:
 
 class TestEdconAxisInitialization:
     """Verify that EdconAxis.__init__ stores the right state and delegates
-    correctly to its hardware dependencies."""
+    correctly to its hardware dependencies.
+    """
 
     def test_name_attribute_stored(self, axis_mock):
         assert axis_mock.name == "X"
@@ -54,7 +55,8 @@ class TestEdconAxisInitialization:
 
     def test_commodbus_instantiated_with_ip(self, axis_mock, mocker):
         """ComModbus must be called exactly once with the axis IP so the
-        constructor connects to the correct drive on the network."""
+        constructor connects to the correct drive on the network.
+        """
         # axis_mock was built with the default IP; inspect the patch call
         # by constructing a second axis with a known IP via the same patch.
         mock_com = MagicMock()
@@ -79,7 +81,8 @@ class TestEdconAxisInitialization:
 
     def test_neg_sw_limit_read_from_pnu_11584(self, axis_mock):
         """Negative SW limit must be loaded from PNU 11584 so the axis
-        correctly bounds all subsequent relative and absolute moves."""
+        correctly bounds all subsequent relative and absolute moves.
+        """
         assert axis_mock._neg_sw_limit == -300_000
 
     def test_pos_sw_limit_read_from_pnu_11585(self, axis_mock):
@@ -88,14 +91,16 @@ class TestEdconAxisInitialization:
 
     def test_max_speed_equals_max_of_absolute_velocity_bounds(self, axis_mock):
         """max_speed must be the larger of |min_velocity| and |max_velocity|
-        so callers can always clamp to the physically achievable top speed."""
+        so callers can always clamp to the physically achievable top speed.
+        """
         expected = max(abs(-50.0), abs(50.0))
         assert axis_mock.max_speed == expected
 
     def test_acknowledge_faults_called_during_init(self, axis_mock):
         """acknowledge_faults must be called during __init__ to clear any
         latched errors before the axis is used; skipping it risks leaving
-        the drive in a locked state."""
+        the drive in a locked state.
+        """
         from edcon.edrive.motion_handler import MotionHandler
 
         # The mock was set up on MotionHandler; access it via the class to
@@ -104,14 +109,16 @@ class TestEdconAxisInitialization:
 
     def test_configure_software_limit_switch_enabled_during_init(self, axis_mock):
         """Software limit switch must be activated during __init__ so that
-        moves are bounded by the loaded SW limits from the first command."""
+        moves are bounded by the loaded SW limits from the first command.
+        """
         from edcon.edrive.motion_handler import MotionHandler
 
         MotionHandler.configure_software_limit_switch.assert_called_with(True)
 
     def test_com_attribute_is_the_mocked_com_object(self, axis_mock):
         """axis.com must be the exact object returned by ComModbus() so
-        that downstream methods share the same mock and call records."""
+        that downstream methods share the same mock and call records.
+        """
         assert axis_mock.com is axis_mock._mock_com
 
 
@@ -192,7 +199,8 @@ class TestEdconAxisHash:
 
     def test_equal_axes_have_equal_hashes(self):
         """Axes with the same name and ip must produce the same hash so they
-        can be used interchangeably in sets and dicts."""
+        can be used interchangeably in sets and dicts.
+        """
         a = _bare_axis("X", "192.168.0.193")
         b = _bare_axis("X", "192.168.0.193")
         assert hash(a) == hash(b)
@@ -211,7 +219,8 @@ class TestEdconAxisHash:
     def test_different_axes_likely_different_hashes(self):
         """Different name/ip combinations should produce different hashes.
         Hash collisions are theoretically possible but extremely unlikely
-        for typical axis configurations."""
+        for typical axis configurations.
+        """
         a = _bare_axis("X", "192.168.0.193")
         b = _bare_axis("Y", "192.168.0.32")
         assert hash(a) != hash(b)

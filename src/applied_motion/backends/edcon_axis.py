@@ -29,6 +29,12 @@ from edcon.edrive.motion_handler import MotionHandler
 
 logger = logging.getLogger(__name__)
 
+# Software limit positions: (PROFIdrive PNU, DINT in position units; Festo PNU, LINT in units of 1e-10 m). Both are
+# the same drive parameter (1.4629.0 / 1.4630.0). CMMT-ST firmware 36.11.0 rejects the PROFIdrive numbers (mailbox
+# Exec status 4) and answers the Festo ones (e.g. X: 11585 = 5_000_000_000, i.e. 500 mm).
+SW_LIMIT_PNUS = {"neg": (834, 11584), "pos": (835, 11585)}
+SW_LIMIT_LINT_EXP = -10
+
 # Drive parameter (PNU) reference — useful when extending move()/limit handling:
 #   working stroke: P1.1196.0.0, PNU 11298.0
 #   negative limit position: P1.4629.0.0, PNU 11584.0
@@ -114,13 +120,13 @@ class EdconAxis(MotionHandler):
         self.configure_software_limit_switch(True)
         logger.info("Axis '%s': software limit switch configured", self.name)
 
-        self._neg_sw_limit: int = self.com.read_pnu(834)
-        self._pos_sw_limit: int = self.com.read_pnu(835)
+        self._pos_scale_exp: int = self.com.read_pnu(11724)
+        self._vel_scale_exp: int = self.com.read_pnu(11725)
+        self._neg_sw_limit: int = self._read_sw_limit(SW_LIMIT_PNUS["neg"])
+        self._pos_sw_limit: int = self._read_sw_limit(SW_LIMIT_PNUS["pos"])
 
         self._min_vel: int = self.com.read_pnu(11212)
         self._max_vel: int = self.com.read_pnu(11213)
-        self._pos_scale_exp: int = self.com.read_pnu(11724)
-        self._vel_scale_exp: int = self.com.read_pnu(11725)
         self.input_pos_unit = {"distance": {"unit": "m", "power": 1, "power_of_ten": -3}}
         self.input_vel_unit = {
             "distance": {"unit": "m", "power": 1, "power_of_ten": -3},
@@ -521,6 +527,42 @@ class EdconAxis(MotionHandler):
             return clamped_target
         else:
             return clamped_target - current_pos
+
+    def _read_sw_limit(self, pnus: tuple[int, int]) -> int:
+        """Read one software limit position in drive position units.
+
+        Reads the PROFIdrive PNU; if the drive does not answer it, reads the Festo PNU (1e-10 m) and converts it with
+        the drive's position resolution (PNU 11724).
+
+        Args:
+            pnus: (PROFIdrive PNU, Festo PNU) of the limit.
+
+        Returns:
+            The limit in drive position units.
+
+        Raises:
+            RuntimeError: If neither PNU can be read.
+        """
+        dint_pnu, lint_pnu = pnus
+        value = self.com.read_pnu(dint_pnu)
+        if value is not None:
+            return value
+        raw = self.com.read_pnu(lint_pnu)
+        if raw is None or self._pos_scale_exp is None:
+            raise RuntimeError(
+                f"Axis '{self.name}': software limit not readable (PNU {dint_pnu} / {lint_pnu}, position "
+                f"resolution {self._pos_scale_exp})"
+            )
+        converted = round(raw * 10 ** (SW_LIMIT_LINT_EXP - self._pos_scale_exp))
+        logger.info(
+            "Axis '%s': PNU %s not available, software limit from PNU %s: %s -> %s drive units",
+            self.name,
+            dint_pnu,
+            lint_pnu,
+            raw,
+            converted,
+        )
+        return converted
 
     def _valid_position(self, position: int | float, input_unit: dict, invert: bool = False) -> float:
         """Convert *position* between the caller's unit system and the drive's unit system.
