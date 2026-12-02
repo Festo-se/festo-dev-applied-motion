@@ -31,6 +31,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from applied_motion.applied_motion import MovementError
 from applied_motion.backends.edcon_axis import EdconAxis
 
 
@@ -299,6 +300,19 @@ class TestEdconAxisHome:
         call_log: list[str] = []
         axis.acknowledge_faults.side_effect = lambda: call_log.append("acknowledge_faults")
         axis.enable_powerstage.side_effect = lambda: call_log.append("enable_powerstage")
-        axis.referencing_task.side_effect = lambda **kw: call_log.append("referencing_task")
+        axis.referencing_task.side_effect = lambda **kw: call_log.append("referencing_task") or True
         axis.home()
         assert call_log == ["acknowledge_faults", "enable_powerstage", "referencing_task"]
+
+    def test_failed_referencing_raises(self):
+        """``referencing_task`` returns False when the drive faults during the reference run or is not ready for
+        motion. The axis then has no valid zero point, so ``home()`` must raise instead of returning normally."""
+        axis = self._make_home_axis()
+        axis.referencing_task.return_value = False
+        with pytest.raises(MovementError, match="TEST"):
+            axis.home()
+
+    def test_successful_referencing_returns_true(self):
+        axis = self._make_home_axis()
+        axis.referencing_task.return_value = True
+        assert axis.home() is True
