@@ -27,6 +27,8 @@ from threading import Thread
 from edcon.edrive.com_modbus import ComModbus
 from edcon.edrive.motion_handler import MotionHandler
 
+from applied_motion.backends import edcon_mailbox
+
 logger = logging.getLogger(__name__)
 
 # Drive parameter (PNU) reference — useful when extending move()/limit handling:
@@ -104,6 +106,8 @@ class EdconAxis(MotionHandler):
         self._closed = False
         self._motion_handler_initialized = False
         self.com = ComModbus(self.ip)
+        # Before any PNU access (the reads below): serialise mailbox transactions and poll for completion.
+        edcon_mailbox.install(self.com)
         super().__init__(self.com)
         self._motion_handler_initialized = True
         self.acknowledge_faults()
