@@ -390,9 +390,13 @@ class EdconAxis(MotionHandler):
 
         # self.acknowledge_faults()
 
-        logger.debug(
-            "Axis '%s': fault_string=%s  fault_code=%s", self.name, self.fault_string(), self.current_fault_code()
-        )
+        # fault_string() waits for a non-zero fault code (edcon await_fault_code, 0.5 s timeout), so calling it here
+        # added 0.5 s to every move when no fault was present. Look up the reason only when there is a fault.
+        fault_code = self.current_fault_code()
+        if fault_code:
+            logger.debug("Axis '%s': fault_string=%s  fault_code=%s", self.name, self.fault_string(), fault_code)
+        else:
+            logger.debug("Axis '%s': fault_code=%s", self.name, fault_code)
         validated_position = self._check_overshoot(validated_position, absolute=positioning_type)
         logger.debug(
             "Axis '%s': clamped_position=%s  validated_velocity=%s", self.name, validated_position, validated_velocity
