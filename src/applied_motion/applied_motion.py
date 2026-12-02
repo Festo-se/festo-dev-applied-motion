@@ -551,7 +551,7 @@ class Gantry:
                 results = self._move_dispatch(next_moves, concurrent=True, timeout=timeout)
                 self._log_move_results(axis_names, results, concurrent=False)
 
-    def home(self) -> None:
+    def home(self, force: bool = True) -> None:
         """Home all registered axes.
 
         For the **FPosBAPI backend**, sends a single ``HOME`` command to the
@@ -562,12 +562,20 @@ class Gantry:
         order. Manually injected axes are homed in mapping order. For both
         paths, [`Axis.home`][applied_motion.backends.axis_protocol.Axis.home]
         is called sequentially.
+
+        Args:
+            force: When ``True`` (default), every axis runs its referencing
+                sequence. When ``False``, Modbus axes that are already
+                referenced only acknowledge faults and enable the power stage;
+                the FPosBAPI ``HOME`` command always references every axis.
         """
+        # force is passed only when False, so axes and backends whose home() takes no arguments keep working.
+        home_kwargs = {} if force else {"force": False}
         if self._backend is None:
             for axis in self.axes.values():
-                axis.home()
+                axis.home(**home_kwargs)
         else:
-            self._backend.home(self.axes)
+            self._backend.home(self.axes, **home_kwargs)
         logger.info("Gantry.home: complete")
 
     def close(self) -> None:

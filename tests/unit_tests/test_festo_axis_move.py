@@ -302,3 +302,41 @@ class TestEdconAxisHome:
         axis.referencing_task.side_effect = lambda **kw: call_log.append("referencing_task")
         axis.home()
         assert call_log == ["acknowledge_faults", "enable_powerstage", "referencing_task"]
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.home(force=...) — skip the referencing run when already referenced
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisHomeForce:
+    """``home(force=False)`` is the recovery call after an emergency stop: acknowledge faults and re-enable the
+    power stage, but do not drive an axis that still has a valid reference back to its reference switch.
+    ``home()`` / ``home(force=True)`` keep re-referencing every time."""
+
+    def _make_home_axis(self, referenced: bool) -> EdconAxis:
+        axis = object.__new__(EdconAxis)
+        axis.name = "TEST"
+        axis.acknowledge_faults = MagicMock()
+        axis.enable_powerstage = MagicMock(return_value=True)
+        axis.referencing_task = MagicMock(return_value=True)
+        axis.referenced = MagicMock(return_value=referenced)
+        return axis
+
+    def test_force_false_skips_referencing_when_referenced(self):
+        axis = self._make_home_axis(referenced=True)
+        assert axis.home(force=False) is True
+        axis.acknowledge_faults.assert_called_once()
+        axis.enable_powerstage.assert_called_once()
+        axis.referencing_task.assert_not_called()
+
+    def test_force_false_references_unreferenced_axis(self):
+        axis = self._make_home_axis(referenced=False)
+        axis.home(force=False)
+        axis.referencing_task.assert_called_once_with(nonblocking=False)
+
+    @pytest.mark.parametrize("kwargs", [{}, {"force": True}])
+    def test_default_and_force_true_rereference_referenced_axis(self, kwargs):
+        axis = self._make_home_axis(referenced=True)
+        axis.home(**kwargs)
+        axis.referencing_task.assert_called_once_with(nonblocking=False)

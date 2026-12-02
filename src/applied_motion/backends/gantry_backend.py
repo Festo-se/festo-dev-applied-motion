@@ -48,8 +48,14 @@ class GantryBackend(Protocol):
         """Return controller diagnostics for status reporting, if available."""
         ...
 
-    def home(self, axes: dict[str, Axis]) -> None:
-        """Home all axes represented by *axes*."""
+    def home(self, axes: dict[str, Axis], force: bool = True) -> None:
+        """Home all axes represented by *axes*.
+
+        Args:
+            axes: Axes to home.
+            force: When ``False``, already referenced axes may skip their
+                referencing run where the backend supports it.
+        """
         ...
 
     def close(self) -> None:
@@ -108,12 +114,19 @@ class ModbusGantryBackend:
         """Modbus backend has no shared controller diagnostics."""
         return None
 
-    def home(self, axes: dict[str, Axis]) -> None:
-        """Home preferred axes first, then all remaining axes sequentially."""
+    def home(self, axes: dict[str, Axis], force: bool = True) -> None:
+        """Home preferred axes first, then all remaining axes sequentially.
+
+        Args:
+            axes: Axes to home.
+            force: Passed to each axis; ``False`` skips the referencing run of
+                axes that are already referenced.
+        """
         ordered_names = list(dict.fromkeys(name for name in self._home_order if name in axes))
         ordered_names.extend(name for name in axes if name not in ordered_names)
+        home_kwargs = {} if force else {"force": False}
         for axis_name in ordered_names:
-            axes[axis_name].home()
+            axes[axis_name].home(**home_kwargs)
 
     def close(self) -> None:
         """Close every owned axis, attempting all axes before reporting errors.
@@ -201,8 +214,13 @@ class FPosBAPIGantryBackend:
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
-    def home(self, axes: dict[str, Axis]) -> None:
-        """Home all axes through one PLC HOME command."""
+    def home(self, axes: dict[str, Axis], force: bool = True) -> None:
+        """Home all axes through one PLC HOME command.
+
+        The PLC command always references every axis; ``force`` is accepted
+        for [`GantryBackend`][applied_motion.backends.gantry_backend.GantryBackend]
+        compatibility and does not skip it.
+        """
         self._client.send_command("HOME")
 
     def close(self) -> None:
