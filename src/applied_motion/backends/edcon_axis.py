@@ -278,20 +278,30 @@ class EdconAxis(MotionHandler):
         return hash((self.name, self.ip))
 
     # TODO: Use attrs?
-    def home(self) -> bool:
+    def home(self, force: bool = True) -> bool:
         """Home the axis by running a referencing task.
 
         Acknowledges any faults, enables the power stage, and then
         executes a blocking referencing task to establish the axis zero
         point.
 
+        Args:
+            force: When ``True`` (default), always run the referencing task.
+                When ``False``, skip it if the drive already reports a valid
+                reference, so the call only acknowledges faults and enables
+                the power stage (e.g. recovery after an emergency stop)
+                without moving the axis to its reference switch.
+
         Raises:
             MovementError: If the referencing task reports failure (fault
                 during the run, or the drive not ready for motion).
         """
-        logger.info("Axis '%s': starting homing sequence", self.name)
+        logger.info("Axis '%s': starting homing sequence (force=%s)", self.name, force)
         self.acknowledge_faults()
         self.enable_powerstage()
+        if not force and self.referenced():
+            logger.info("Axis '%s': already referenced, referencing run skipped", self.name)
+            return True
         res = self.referencing_task(nonblocking=False)
 
         logger.info("Axis '%s': homing result=%s", self.name, res)
