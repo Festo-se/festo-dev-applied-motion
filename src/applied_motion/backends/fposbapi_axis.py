@@ -122,8 +122,13 @@ class FPosBAxis:
             )
         return result
 
-    def home(self) -> bool:
+    def home(self, force: bool = True) -> bool:
         """Issue the ``HOME`` command, homing all axes together.
+
+        Args:
+            force: Accepted for [`Axis`][applied_motion.backends.axis_protocol.Axis]
+                compatibility. The PLC ``HOME`` command always references every
+                axis, so ``force=False`` does not skip it.
 
         The FPosBAPI ``HOME`` command references every axis simultaneously —
         there is no per-axis home.  Calling this method on any individual

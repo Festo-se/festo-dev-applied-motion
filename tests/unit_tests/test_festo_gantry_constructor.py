@@ -166,6 +166,22 @@ def test_partial_axis_order_preserves_inventory_and_controls_modbus_homing(patch
     gantry.close()
 
 
+def test_modbus_home_force_false_keeps_axis_order_and_passes_force(patched_edcon_axis):
+    _, axes = patched_edcon_axis
+    config = copy.deepcopy(_MODBUS_CONFIG)
+    config["component_config"]["components"]["gantry_1"]["axis_order"] = ["Y"]
+
+    gantry = Gantry(config=config)
+    home_calls = []
+    axes["X"].home.side_effect = lambda **kw: home_calls.append(("X", kw))
+    axes["Y"].home.side_effect = lambda **kw: home_calls.append(("Y", kw))
+
+    gantry.home(force=False)
+
+    assert home_calls == [("Y", {"force": False}), ("X", {"force": False})]
+    gantry.close()
+
+
 def test_axis_order_is_optional_for_both_backends(patched_edcon_axis, patched_fposbapi_client):
     modbus_config = copy.deepcopy(_MODBUS_CONFIG)
     modbus_config["component_config"]["components"]["gantry_1"].pop("axis_order")

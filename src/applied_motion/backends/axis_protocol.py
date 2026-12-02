@@ -37,8 +37,13 @@ class Axis(Protocol):
         """
         ...
 
-    def home(self) -> bool:
-        """Run the axis homing/referencing sequence."""
+    def home(self, force: bool = True) -> bool:
+        """Run the axis homing/referencing sequence.
+
+        Args:
+            force: When ``False``, a backend may skip the referencing run for
+                an axis that is already referenced.
+        """
         ...
 
     def get_current_axis_position(self) -> float:
