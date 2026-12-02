@@ -251,10 +251,14 @@ class Gantry:
         )
 
     def __hash__(self) -> int:
-        """Return a hash derived from gantry identity fields."""
+        """Return a hash derived from gantry identity fields.
+
+        ``concurrent_axes`` is left out: it is a run-time setting that can
+        change while the gantry is a dict key or set member. Equal gantries
+        still hash equal, since ``__eq__`` compares a superset of these fields.
+        """
         axis_identity = tuple(self.axes.keys())
-        concurrent_identity = tuple(self.concurrent_axes.keys()) if self.concurrent_axes is not None else None
-        return hash((axis_identity, concurrent_identity, self._backend_identity()))
+        return hash((axis_identity, self._backend_identity()))
 
     def _backend_identity(self) -> tuple[type[object], tuple[str, int] | None]:
         """Return stable backend identity fields used by [`__eq__`][applied_motion.applied_motion.Gantry.__eq__].
