@@ -540,22 +540,7 @@ class EdconAxis(MotionHandler):
 
         clamped_position = self._clamped_target(position, positioning_type)
         logger.debug("Axis '%s': processing move — clamped_position=%s", self.name, clamped_position)
-        # A value that cannot be converted to drive units fails the move; there is no safe substitute target.
-        try:
-            # Round to the nearest drive unit: int() truncation sent e.g. 12.3459 mm as 12345 um instead of 12346.
-            validated_position = round(self._valid_position(clamped_position, self.input_pos_unit))
-        except Exception as exc:
-            logger.exception("Axis '%s': failed to validate position", self.name)
-            raise ValueError(f"Axis '{self.name}': invalid position {position!r}: {exc}") from exc
-
-        try:
-            validated_velocity = int(self._valid_velocity(velocity, self.input_vel_unit))
-        except Exception as exc:
-            logger.exception("Axis '%s': failed to validate velocity", self.name)
-            raise ValueError(f"Axis '{self.name}': invalid velocity {velocity!r}: {exc}") from exc
-        if validated_velocity < 1:
-            # e.g. 0.5 mm/s at 1 mm/s per drive unit was truncated to a velocity setpoint of 0
-            raise ValueError(f"Axis '{self.name}': velocity {velocity!r} is below 1 drive velocity unit")
+        validated_position, validated_velocity = self._to_drive_units(clamped_position, position, velocity)
         logger.debug(
             "Axis '%s': processing move — validated_position=%s  validated_velocity=%s",
             self.name,
@@ -673,6 +658,41 @@ class EdconAxis(MotionHandler):
             return self.move(position, velocity, timeout, **kwargs)
         finally:
             self.over_acc, self.over_dec = saved_acc, saved_dec
+
+    def _to_drive_units(
+        self, clamped_position: int | float, position: int | float, velocity: int | float
+    ) -> tuple[int, int]:
+        """Convert a clamped target (mm) and a velocity (mm/s) to drive units.
+
+        Args:
+            clamped_position: Target in mm after clamping to the axis limits.
+            position: The caller's position, for error messages.
+            velocity: The caller's velocity in mm/s.
+
+        Returns:
+            ``(position, velocity)`` in drive units.
+
+        Raises:
+            ValueError: If a value cannot be converted, or the velocity is below
+                one drive velocity unit.
+        """
+        # A value that cannot be converted to drive units fails the move; there is no safe substitute target.
+        try:
+            # Round to the nearest drive unit: int() truncation sent e.g. 12.3459 mm as 12345 um instead of 12346.
+            validated_position = round(self._valid_position(clamped_position, self.input_pos_unit))
+        except Exception as exc:
+            logger.exception("Axis '%s': failed to validate position", self.name)
+            raise ValueError(f"Axis '{self.name}': invalid position {position!r}: {exc}") from exc
+
+        try:
+            validated_velocity = int(self._valid_velocity(velocity, self.input_vel_unit))
+        except Exception as exc:
+            logger.exception("Axis '%s': failed to validate velocity", self.name)
+            raise ValueError(f"Axis '{self.name}': invalid velocity {velocity!r}: {exc}") from exc
+        if validated_velocity < 1:
+            # e.g. 0.5 mm/s at 1 mm/s per drive unit was truncated to a velocity setpoint of 0
+            raise ValueError(f"Axis '{self.name}': velocity {velocity!r} is below 1 drive velocity unit")
+        return validated_position, validated_velocity
 
     def _check_overshoot(self, validated_position: int, absolute: bool) -> int:
         """Clamp *validated_position* to the device's stored SW limits.
