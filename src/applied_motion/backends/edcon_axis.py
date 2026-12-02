@@ -83,6 +83,10 @@ TORQUE_ACT_PNU = 11070
 #   Limit value remaining distance: P1.4685.0.0, PNU 11627.0
 # TODO: INDICATE WHICH FIRMWARE VERSION THIS IS SUPPORTEDBY (DEPENDENT ON EDCON)
 
+# Target position window: P1.469.0.0, PNU 11153 (trxWindow, REAL, metres). The drive reports "target position
+# reached" (ZSW1 bit 10), which ends a blocking position_task, once the axis is within this distance of the target.
+_PNU_TARGET_WINDOW = 11153
+
 
 # TODO: Process Data communnication failed error on exiting a running program where drive is connected
 class EdconAxis(MotionHandler):
@@ -117,6 +121,7 @@ class EdconAxis(MotionHandler):
         run_referencing: bool = False,
         max_position: float = inf,
         min_position: float = -inf,
+        target_window_m: float | None = None,
     ) -> None:
         """Initialise the axis and establish a Modbus connection.
 
@@ -140,7 +145,19 @@ class EdconAxis(MotionHandler):
                 traversing toward the actual endstop is interrupted because the interia of
                 the motion causes the drive to overshoot the limit position, throwing an error
                 and interrupting the power stage on state.
+            target_window_m: Optional target position window in metres, written to the
+                drive (PNU 11153) during construction. A move ends when the axis is within
+                this distance of its target, so the window bounds the final position error.
+                The drive does not store the value across a power cycle, so it is written on
+                every construction. ``None`` (default) leaves the drive's value unchanged.
+
+        Raises:
+            ValueError: If ``target_window_m`` is given and is not a positive number.
         """
+        if target_window_m is not None and (
+            isinstance(target_window_m, bool) or not isinstance(target_window_m, (int, float)) or target_window_m <= 0
+        ):
+            raise ValueError(f"target_window_m must be a positive number of metres, got {target_window_m!r}")
         self.name = name
         self.ip = ip
         self._closed = False
@@ -198,6 +215,9 @@ class EdconAxis(MotionHandler):
             self.max_position,
         )
 
+        if target_window_m is not None:
+            self._configure_target_window(float(target_window_m))
+
         if self.fault_present():
             logger.warning("Axis '%s': fault present on init", self.name)
         logger.debug("Axis '%s' fault string: %s", self.name, self.fault_string())
@@ -208,6 +228,30 @@ class EdconAxis(MotionHandler):
         if run_referencing:
             logger.info("Axis '%s': referencing requested during initialization", self.name)
             self.home()
+
+    def _configure_target_window(self, target_window_m: float) -> None:
+        """Write the target position window (PNU 11153), read it back and log both values.
+
+        Args:
+            target_window_m: Target position window in metres.
+        """
+        written = self.com.write_pnu(_PNU_TARGET_WINDOW, value=target_window_m)
+        read_back = self.com.read_pnu(_PNU_TARGET_WINDOW)
+        logger.info(
+            "Axis '%s': target window (PNU %s) set to %s m, read back %s m",
+            self.name,
+            _PNU_TARGET_WINDOW,
+            target_window_m,
+            read_back,
+        )
+        if not written or read_back is None or abs(read_back - target_window_m) > 1e-9:
+            logger.warning(
+                "Axis '%s': target window not applied (write ok=%s, requested %s m, read back %s m)",
+                self.name,
+                written,
+                target_window_m,
+                read_back,
+            )
 
     def close(self) -> None:
         """Disable the power stage and release this axis's Modbus I/O.
