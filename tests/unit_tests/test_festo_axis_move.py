@@ -185,6 +185,33 @@ class TestEdconAxisMoveNoTimeout:
         axis.stop_motion_task.assert_not_called()
 
 
+class TestEdconAxisMoveDriveUnits:
+    """Positions are rounded to the nearest drive unit (1 um here) instead of truncated, and a velocity below one
+    drive unit (1 mm/s here), which truncation turned into a setpoint of 0, is rejected before any motion."""
+
+    def test_position_rounded_to_nearest_drive_unit(self):
+        axis = _make_move_axis()
+        axis.move(position=12.3459, velocity=5)  # 12345.9 um
+        assert axis.position_task.call_args.args[0] == 12346
+
+    def test_negative_position_rounded_to_nearest_drive_unit(self):
+        axis = _make_move_axis()
+        axis.move(position=-12.3459, velocity=5)
+        assert axis.position_task.call_args.args[0] == -12346
+
+    @pytest.mark.parametrize("velocity", [0.5, 0, -10])
+    def test_velocity_below_one_drive_unit_rejected(self, velocity):
+        axis = _make_move_axis()
+        with pytest.raises(ValueError, match="velocity"):
+            axis.move(position=10, velocity=velocity)
+        axis.position_task.assert_not_called()
+
+    def test_velocity_of_one_drive_unit_accepted(self):
+        axis = _make_move_axis()
+        axis.move(position=10, velocity=1)
+        assert axis.position_task.call_args.args[1] == 1
+
+
 # ---------------------------------------------------------------------------
 # EdconAxis.move() — timeout path
 # ---------------------------------------------------------------------------
