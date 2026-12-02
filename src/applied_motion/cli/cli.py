@@ -54,6 +54,9 @@ Page Up / Page Down    Step axis[2] (typically Z) positive / negative
 ``Shift+Tab``          Cycle PgUp/PgDn target to previous depth axis
 ``Esc`` or ``q``       Exit jog mode, return to REPL
 =====================  ================================================
+
+Use ``--invert-horizontal``, ``--invert-vertical``, or ``--invert-depth``
+to reverse the direction of the corresponding key pair.
 """
 
 import argparse
@@ -97,12 +100,22 @@ from applied_motion.cli.session import MotionSession
 console = festo_console()
 logger = logging.getLogger(__name__)
 
-_STEP_SIZES = [0.1, 0.5, 1.0, 5.0, 10.0, 25.0, 50.0]  # mm, cycled by +/-
+_STEP_SIZES = [0.1, 0.5, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0]  # mm, cycled by +/-
 _DEFAULT_STEP_IDX = 2  # 1.0 mm
+_DEFAULT_CLI_JOG_VELOCITY = 120.0  # mm/s
+_INVERSION_HELP = (
+    ("--invert-horizontal", "Reverse left/right jog directions"),
+    ("--invert-vertical", "Reverse up/down jog directions"),
+    ("--invert-depth", "Reverse Page Up/Down jog directions"),
+)
 
 _HELP_ENTRIES: list[tuple[str, str]] = [
     ("jog", "Enter arrow-key jog mode"),
-    ("jog <axis> <+/-> <step> [vel]", "Single step-move (mm, default vel=10 mm/s)"),
+    (
+        "jog <axis> <+/-> <step> [vel]",
+        f"Single step-move (mm, default vel={_DEFAULT_CLI_JOG_VELOCITY:g} mm/s)",
+    ),
+    *_INVERSION_HELP,
     ("where", "Print current axis positions"),
     ("home", "Home all axes"),
     ("capture <label>", "Record current position as label"),
@@ -133,6 +146,14 @@ _TOP_LEVEL_CMDS = [
     "exit",
 ]
 _DIRECTIONS = ["+", "-"]
+
+
+def _add_jog_direction_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add optional arrow-key direction inversion flags to a CLI parser."""
+    parser.add_argument("--invert-horizontal", action="store_true", help=_INVERSION_HELP[0][1])
+    parser.add_argument("--invert-vertical", action="store_true", help=_INVERSION_HELP[1][1])
+    parser.add_argument("--invert-depth", action="store_true", help=_INVERSION_HELP[2][1])
+
 
 MotionCliExtension = Callable[[argparse._SubParsersAction], None]
 """Extension hook signature for adding extra motion subcommands.
@@ -181,7 +202,14 @@ def _build_completer(axis_names: list[str]) -> WordCompleter:
     )  # TODO: Move to cli composer util?
 
 
-def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
+def _run_jog_mode(  # noqa: C901
+    session: MotionSession,
+    gantry: Gantry,
+    *,
+    invert_horizontal: bool = False,
+    invert_vertical: bool = False,
+    invert_depth: bool = False,
+) -> None:
     """Arrow-key driven inline jog TUI.  Press Esc or q to return to REPL."""
     axis_names = list(gantry.axes.keys())
     # axes[2:] are depth axes — cycled via Tab, stepped via PgUp/PgDn
@@ -229,12 +257,18 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
             ]
         key_hints: list[str] = []
         if len(axis_names) >= 1:
-            key_hints.append(f"  ←/→ {axis_names[0]}")
+            left_direction = "+" if invert_horizontal else "-"
+            right_direction = "-" if invert_horizontal else "+"
+            key_hints.append(f"  ←({left_direction}) / →({right_direction}) {axis_names[0]}")
         if len(axis_names) >= 2:
-            key_hints.append(f"  ↑/↓ {axis_names[1]}")
+            up_direction = "-" if invert_vertical else "+"
+            down_direction = "+" if invert_vertical else "-"
+            key_hints.append(f"  ↑({up_direction}) / ↓({down_direction}) {axis_names[1]}")
         if depth_axes:
             cycle_hint = " Tab cycle" if len(depth_axes) > 1 else ""
-            key_hints.append(f"  PgUp/PgDn {active}{cycle_hint}")
+            pageup_direction = "-" if invert_depth else "+"
+            pagedown_direction = "+" if invert_depth else "-"
+            key_hints.append(f"  PgUp({pageup_direction})/PgDn({pagedown_direction}) {active}{cycle_hint}")
         parts += [
             ("", "\n"),
             (f"fg:{FESTO_BLUE_CAERUL} bold", "  Step: "),
@@ -263,7 +297,7 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
 
         def _run() -> None:
             try:
-                state["location"] = session.jog(axis_name, direction, step)
+                state["location"] = session.jog(axis_name, direction, step, velocity=_DEFAULT_CLI_JOG_VELOCITY)
                 state["status"] = ("ok", f"{direction}{step:.3g} mm on {axis_name}")
             except (ValueError, KeyError) as exc:
                 state["status"] = ("warn", f"Limit or config error: {exc}")
@@ -280,21 +314,21 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
 
         @kb.add("left")
         def _(event) -> None:
-            _do_jog(axis_names[0], "-")
+            _do_jog(axis_names[0], "+" if invert_horizontal else "-")
 
         @kb.add("right")
         def _(event) -> None:
-            _do_jog(axis_names[0], "+")
+            _do_jog(axis_names[0], "-" if invert_horizontal else "+")
 
     if len(axis_names) >= 2:
 
         @kb.add("up")
         def _(event) -> None:
-            _do_jog(axis_names[1], "+")
+            _do_jog(axis_names[1], "-" if invert_vertical else "+")
 
         @kb.add("down")
         def _(event) -> None:
-            _do_jog(axis_names[1], "-")
+            _do_jog(axis_names[1], "+" if invert_vertical else "-")
 
     if depth_axes:
 
@@ -302,13 +336,13 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
         def _(event) -> None:
             active = _active_depth()
             if active:
-                _do_jog(active, "+")
+                _do_jog(active, "-" if invert_depth else "+")
 
         @kb.add("pagedown")
         def _(event) -> None:
             active = _active_depth()
             if active:
-                _do_jog(active, "-")
+                _do_jog(active, "+" if invert_depth else "-")
 
         if len(depth_axes) > 1:
 
@@ -344,7 +378,14 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
     console.print(f"{format_badge('JOG', 'info')} [festo.muted]Returned to REPL.[/]")
 
 
-def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
+def run_repl(  # noqa: C901
+    session: MotionSession,
+    gantry: Gantry,
+    *,
+    invert_horizontal: bool = False,
+    invert_vertical: bool = False,
+    invert_depth: bool = False,
+) -> int:
     """Launch the interactive teach-in REPL for a connected gantry.
 
     Presents a prompt-toolkit REPL that accepts ``jog``, ``capture``,
@@ -359,6 +400,9 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
         gantry: The connected [`Gantry`][applied_motion.applied_motion.Gantry]
             instance whose axes define the tab-completion candidates and
             receive motion commands.
+        invert_horizontal: Reverse left/right direction in arrow-key jog mode.
+        invert_vertical: Reverse up/down direction in arrow-key jog mode.
+        invert_depth: Reverse Page Up/Down direction in arrow-key jog mode.
     """
     axis_names = list(gantry.axes.keys())
     ps: PromptSession[str] = PromptSession(
@@ -403,18 +447,24 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
                 elif cmd == "jog":
                     if len(parts) == 1:
                         # No args → enter arrow-key jog TUI
-                        _run_jog_mode(session, gantry)
+                        _run_jog_mode(
+                            session,
+                            gantry,
+                            invert_horizontal=invert_horizontal,
+                            invert_vertical=invert_vertical,
+                            invert_depth=invert_depth,
+                        )
                     elif len(parts) < 4:
                         console.print(f"{format_badge('USAGE', 'warn')} [festo.brand]jog[/]")
                         console.print(f"    {format_help_line('jog', 'Enter arrow-key jog mode')}")
                         console.print(
-                            f"    {format_help_line('jog <axis> <+/-> <step> [vel]', 'Single step-move (mm, default vel=10 mm/s)')}"
+                            f"    {format_help_line('jog <axis> <+/-> <step> [vel]', 'Single step-move (mm, default vel=30 mm/s)')}"
                         )
                     else:
                         axis = parts[1].upper()
                         direction = parts[2]
                         step = float(parts[3])
-                        vel = float(parts[4]) if len(parts) > 4 else 10.0
+                        vel = float(parts[4]) if len(parts) > 4 else _DEFAULT_CLI_JOG_VELOCITY
                         try:
                             loc = session.jog(axis, direction, step, vel)
                             console.print(_location_table(loc))
@@ -533,7 +583,13 @@ def _run_shell(args: argparse.Namespace, gantry: Gantry) -> int:
             )
 
     session = MotionSession(gantry, on_capture=on_capture)
-    exit_code = run_repl(session, gantry)
+    exit_code = run_repl(
+        session,
+        gantry,
+        invert_horizontal=args.invert_horizontal,
+        invert_vertical=args.invert_vertical,
+        invert_depth=args.invert_depth,
+    )
     console.print("[festo.ok]✓[/] Program shell exited successfully.")
     return exit_code
 
@@ -728,7 +784,13 @@ def _run_jog_tui(args: argparse.Namespace, gantry: Gantry) -> int:
     """
     console.print(f"{format_badge('CONNECTED', 'ok')} [bold]{gantry!r}[/]")
     session = MotionSession(gantry)
-    _run_jog_mode(session, gantry)
+    _run_jog_mode(
+        session,
+        gantry,
+        invert_horizontal=args.invert_horizontal,
+        invert_vertical=args.invert_vertical,
+        invert_depth=args.invert_depth,
+    )
     return 0
 
 
@@ -755,7 +817,7 @@ def _add_motion_command_parsers(subparsers: argparse._SubParsersAction) -> None:
     jog_parser.add_argument("axis", help="Axis name")
     jog_parser.add_argument("direction", choices=_DIRECTIONS, help="Direction: '+' or '-'")
     jog_parser.add_argument("step", type=float, help="Jog distance in mm")
-    jog_parser.add_argument("--velocity", type=float, default=10.0, help="Jog speed in mm/s")
+    jog_parser.add_argument("--velocity", type=float, default=_DEFAULT_CLI_JOG_VELOCITY, help="Jog speed in mm/s")
     jog_parser.add_argument("--timeout", type=int, default=30, help="Move timeout in seconds")
     jog_parser.set_defaults(_handler=_run_jog)
 
@@ -813,6 +875,7 @@ def register_motion_cli(
         metavar="LEVEL",
         help="Python logging level (default: INHERIT from parent CLI, else OFF).",
     )
+    _add_jog_direction_arguments(parser)
     motion_subparsers = parser.add_subparsers(dest="motion_command")
     _add_motion_command_parsers(motion_subparsers)
     for extension in extensions:
@@ -858,6 +921,7 @@ def build_standalone_motion_parser(
         metavar="LEVEL",
         help="Python logging level (default: OFF).",
     )
+    _add_jog_direction_arguments(parser)
     subparsers = parser.add_subparsers(dest="motion_command")
     _add_motion_command_parsers(subparsers)
     for extension in extensions:

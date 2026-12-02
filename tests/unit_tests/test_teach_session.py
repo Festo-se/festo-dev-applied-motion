@@ -93,6 +93,15 @@ class TestJog:
         args, _ = gantry.axes["Y"].move.call_args
         assert args[1] == 25.0
 
+    def test_default_velocity_remains_unchanged(self):
+        gantry = _make_gantry(current_positions={"Y": 0.0})
+        session = MotionSession(gantry)
+
+        session.jog("Y", "+", 1.0)
+
+        args, _ = gantry.axes["Y"].move.call_args
+        assert args[1] == 10.0
+
     def test_returns_gantry_get_location(self):
         expected = {"X": 15.0, "Y": 0.0, "Z": 0.0}
         gantry = _make_gantry(current_positions={"X": 10.0, "Y": 0.0, "Z": 0.0})
