@@ -371,17 +371,18 @@ class EdconAxis(MotionHandler):
 
         clamped_position = self._clamped_target(position, positioning_type)
         logger.debug("Axis '%s': processing move — clamped_position=%s", self.name, clamped_position)
+        # A value that cannot be converted to drive units fails the move; there is no safe substitute target.
         try:
             validated_position = int(self._valid_position(clamped_position, self.input_pos_unit))
-        except Exception:
+        except Exception as exc:
             logger.exception("Axis '%s': failed to validate position", self.name)
-            validated_position = -5  # TODO: This seems bad and wrong
+            raise ValueError(f"Axis '{self.name}': invalid position {position!r}: {exc}") from exc
 
         try:
             validated_velocity = int(self._valid_velocity(velocity, self.input_vel_unit))
-        except Exception:
+        except Exception as exc:
             logger.exception("Axis '%s': failed to validate velocity", self.name)
-            validated_velocity = 5  # TODO: This seems bad and wrong
+            raise ValueError(f"Axis '{self.name}': invalid velocity {velocity!r}: {exc}") from exc
         logger.debug(
             "Axis '%s': processing move — validated_position=%s  validated_velocity=%s",
             self.name,
