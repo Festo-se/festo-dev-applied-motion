@@ -530,7 +530,9 @@ class Gantry:
             timeout: Optional per-move time limit in seconds.  Passed through
                 to each [`EdconAxis.move`][applied_motion.backends.edcon_axis.EdconAxis.move] call.
             concurrent: When ``True``, all movements in the current batch are
-                dispatched in parallel threads.  When ``False`` (default),
+                dispatched in parallel threads; a repeated axis ends the batch
+                (with a warning) and starts the next one, so an axis never
+                gets two simultaneous moves.  When ``False`` (default),
                 movements are grouped using ``concurrent_axes`` and dispatched
                 sequentially.
 
@@ -555,9 +557,18 @@ class Gantry:
             logger.warning("Gantry.move_to: skipped %d invalid movement entrie(s)", skipped_count)
 
         if concurrent:
-            results = self._move_dispatch(valid_movements, concurrent=concurrent, timeout=timeout)
-            self._log_move_results(validated_axis_names, results, concurrent=True)
-            self._raise_on_failed_axes(validated_axis_names, results)
+            # One batch per run of distinct axes: a repeated axis must not get two simultaneous moves.
+            while valid_movements:
+                next_moves = self._get_next_moves(valid_movements, self.axes)
+                if valid_movements:
+                    logger.warning(
+                        "Gantry.move_to: axis %s repeated in a concurrent request; it starts a new batch",
+                        next(iter(valid_movements[0])),
+                    )
+                axis_names = tuple(next(iter(movement)) for movement in next_moves)
+                results = self._move_dispatch(next_moves, concurrent=True, timeout=timeout)
+                self._log_move_results(axis_names, results, concurrent=True)
+                self._raise_on_failed_axes(axis_names, results)
             return
         else:
             concurrent_axes = self.concurrent_axes or {}
