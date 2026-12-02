@@ -532,6 +532,11 @@ class Gantry:
                 movements are grouped using ``concurrent_axes`` and dispatched
                 sequentially.
 
+        Raises:
+            MovementError: If any axis move in a batch fails (returns a falsy
+                result or raises). The batch in progress finishes; later
+                batches are not dispatched.
+
         Notes:
             Axis references are validated before dispatch. Malformed movement
             entries or entries for unknown axes are logged and skipped.
@@ -550,6 +555,7 @@ class Gantry:
         if concurrent:
             results = self._move_dispatch(valid_movements, concurrent=concurrent, timeout=timeout)
             self._log_move_results(validated_axis_names, results, concurrent=True)
+            self._raise_on_failed_axes(validated_axis_names, results)
             return
         else:
             concurrent_axes = self.concurrent_axes or {}
@@ -558,6 +564,23 @@ class Gantry:
                 axis_names = tuple(next(iter(movement)) for movement in next_moves)
                 results = self._move_dispatch(next_moves, concurrent=True, timeout=timeout)
                 self._log_move_results(axis_names, results, concurrent=False)
+                # Stop before the next batch: e.g. a Z descent must not follow an X/Y move that did not arrive.
+                self._raise_on_failed_axes(axis_names, results)
+
+    @staticmethod
+    def _raise_on_failed_axes(axis_names: tuple[str, ...], results: tuple[int, ...]) -> None:
+        """Raise if any move of a finished batch failed.
+
+        Args:
+            axis_names: Axis names in dispatch order for the batch.
+            results: Integer result codes from [`_move_dispatch`][applied_motion.applied_motion.Gantry._move_dispatch].
+
+        Raises:
+            MovementError: Naming every axis whose move returned a non-zero result code.
+        """
+        failed_axes = [axis for axis, result in zip(axis_names, results, strict=False) if result != 0]
+        if failed_axes:
+            raise MovementError(f"Movement failed for axes: {', '.join(failed_axes)}")
 
     def home(self, force: bool = True) -> None:
         """Home all registered axes.
