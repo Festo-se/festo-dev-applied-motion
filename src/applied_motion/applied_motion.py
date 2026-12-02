@@ -10,7 +10,7 @@ Pass ``config=...`` to [`Gantry`][applied_motion.applied_motion.Gantry] to insta
 automatically from a JSON configuration dict or file.
 """
 
-from typing import Iterator, TypedDict, TypeAlias
+from typing import Iterable, Iterator, TypedDict, TypeAlias
 
 import logging
 
@@ -30,10 +30,18 @@ logger = logging.getLogger(__name__)
 AxisMap: TypeAlias = dict[str, Axis]
 
 
+class MotionProfile(TypedDict, total=False):
+    """Per-move acceleration / deceleration overrides in percent of the drive maximum (Modbus axes)."""
+
+    acc_pct: float
+    dec_pct: float
+
+
 class _OptionalKinematicParams(TypedDict, total=False):
     """Optional kinematic parameters accepted by [`Axis.move`][applied_motion.backends.axis_protocol.Axis.move]."""
 
     position_type: str
+    profile: MotionProfile
 
 
 class KinematicParams(_OptionalKinematicParams):
@@ -243,10 +251,14 @@ class Gantry:
         )
 
     def __hash__(self) -> int:
-        """Return a hash derived from gantry identity fields."""
+        """Return a hash derived from gantry identity fields.
+
+        ``concurrent_axes`` is left out: it is a run-time setting that can
+        change while the gantry is a dict key or set member. Equal gantries
+        still hash equal, since ``__eq__`` compares a superset of these fields.
+        """
         axis_identity = tuple(self.axes.keys())
-        concurrent_identity = tuple(self.concurrent_axes.keys()) if self.concurrent_axes is not None else None
-        return hash((axis_identity, concurrent_identity, self._backend_identity()))
+        return hash((axis_identity, self._backend_identity()))
 
     def _backend_identity(self) -> tuple[type[object], tuple[str, int] | None]:
         """Return stable backend identity fields used by [`__eq__`][applied_motion.applied_motion.Gantry.__eq__].
@@ -277,6 +289,27 @@ class Gantry:
             ``True`` if *item* is a key in ``axes``.
         """
         return item in self.axes
+
+    def set_concurrent(self, names: Iterable[str]) -> None:
+        """Set which axes may move together in later non-concurrent ``move_to`` calls.
+
+        Args:
+            names: Axis names. Unknown and duplicate names are logged with a
+                warning and skipped; an empty iterable clears the grouping so
+                every move runs on its own.
+        """
+        concurrent_axes: AxisMap = {}
+        for name in names:
+            if name not in self.axes:
+                logger.warning(
+                    "Gantry.set_concurrent: unknown axis %r skipped; known_axes=%s", name, tuple(self.axes.keys())
+                )
+            elif name in concurrent_axes:
+                logger.warning("Gantry.set_concurrent: duplicate axis %r skipped", name)
+            else:
+                concurrent_axes[name] = self.axes[name]
+        self.concurrent_axes = concurrent_axes or None
+        logger.info("Gantry.set_concurrent: concurrent axes=%s", list(concurrent_axes))
 
     def _move_dispatch(
         self,
@@ -424,6 +457,8 @@ class Gantry:
             ((axis_name, (kinematic_params)),) = tuple(movement.items())
 
             if axis_name not in concurrent_working_reference:
+                # not part of this batch (non-concurrent or repeated axis): it starts the next batch
+                movements.appendleft(movement)
                 return next_batch
             else:
                 concurrent_working_reference.remove(axis_name)
@@ -520,9 +555,16 @@ class Gantry:
             timeout: Optional per-move time limit in seconds.  Passed through
                 to each [`EdconAxis.move`][applied_motion.backends.edcon_axis.EdconAxis.move] call.
             concurrent: When ``True``, all movements in the current batch are
-                dispatched in parallel threads.  When ``False`` (default),
+                dispatched in parallel threads; a repeated axis ends the batch
+                (with a warning) and starts the next one, so an axis never
+                gets two simultaneous moves.  When ``False`` (default),
                 movements are grouped using ``concurrent_axes`` and dispatched
                 sequentially.
+
+        Raises:
+            MovementError: If any axis move in a batch fails (returns a falsy
+                result or raises). The batch in progress finishes; later
+                batches are not dispatched.
 
         Notes:
             Axis references are validated before dispatch. Malformed movement
@@ -540,8 +582,18 @@ class Gantry:
             logger.warning("Gantry.move_to: skipped %d invalid movement entrie(s)", skipped_count)
 
         if concurrent:
-            results = self._move_dispatch(valid_movements, concurrent=concurrent, timeout=timeout)
-            self._log_move_results(validated_axis_names, results, concurrent=True)
+            # One batch per run of distinct axes: a repeated axis must not get two simultaneous moves.
+            while valid_movements:
+                next_moves = self._get_next_moves(valid_movements, self.axes)
+                if valid_movements:
+                    logger.warning(
+                        "Gantry.move_to: axis %s repeated in a concurrent request; it starts a new batch",
+                        next(iter(valid_movements[0])),
+                    )
+                axis_names = tuple(next(iter(movement)) for movement in next_moves)
+                results = self._move_dispatch(next_moves, concurrent=True, timeout=timeout)
+                self._log_move_results(axis_names, results, concurrent=True)
+                self._raise_on_failed_axes(axis_names, results)
             return
         else:
             concurrent_axes = self.concurrent_axes or {}
@@ -550,8 +602,25 @@ class Gantry:
                 axis_names = tuple(next(iter(movement)) for movement in next_moves)
                 results = self._move_dispatch(next_moves, concurrent=True, timeout=timeout)
                 self._log_move_results(axis_names, results, concurrent=False)
+                # Stop before the next batch: e.g. a Z descent must not follow an X/Y move that did not arrive.
+                self._raise_on_failed_axes(axis_names, results)
 
-    def home(self) -> None:
+    @staticmethod
+    def _raise_on_failed_axes(axis_names: tuple[str, ...], results: tuple[int, ...]) -> None:
+        """Raise if any move of a finished batch failed.
+
+        Args:
+            axis_names: Axis names in dispatch order for the batch.
+            results: Integer result codes from [`_move_dispatch`][applied_motion.applied_motion.Gantry._move_dispatch].
+
+        Raises:
+            MovementError: Naming every axis whose move returned a non-zero result code.
+        """
+        failed_axes = [axis for axis, result in zip(axis_names, results, strict=False) if result != 0]
+        if failed_axes:
+            raise MovementError(f"Movement failed for axes: {', '.join(failed_axes)}")
+
+    def home(self, force: bool = True) -> None:
         """Home all registered axes.
 
         For the **FPosBAPI backend**, sends a single ``HOME`` command to the
@@ -562,12 +631,20 @@ class Gantry:
         order. Manually injected axes are homed in mapping order. For both
         paths, [`Axis.home`][applied_motion.backends.axis_protocol.Axis.home]
         is called sequentially.
+
+        Args:
+            force: When ``True`` (default), every axis runs its referencing
+                sequence. When ``False``, Modbus axes that are already
+                referenced only acknowledge faults and enable the power stage;
+                the FPosBAPI ``HOME`` command always references every axis.
         """
+        # force is passed only when False, so axes and backends whose home() takes no arguments keep working.
+        home_kwargs = {} if force else {"force": False}
         if self._backend is None:
             for axis in self.axes.values():
-                axis.home()
+                axis.home(**home_kwargs)
         else:
-            self._backend.home(self.axes)
+            self._backend.home(self.axes, **home_kwargs)
         logger.info("Gantry.home: complete")
 
     def close(self) -> None:

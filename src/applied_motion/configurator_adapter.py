@@ -182,6 +182,11 @@ def _validate_modbus_axes(axes_cfg: Mapping[str, Any]) -> None:
             raise ValueError(f"Modbus axis {axis_name!r} must define string field 'name'")
         if not isinstance(axis_cfg.get("ip"), str):
             raise ValueError(f"Modbus axis {axis_name!r} must define string field 'ip'")
+        target_window_m = axis_cfg.get("target_window_m")
+        if target_window_m is not None and (
+            isinstance(target_window_m, bool) or not isinstance(target_window_m, (int, float)) or target_window_m <= 0
+        ):
+            raise ValueError(f"Modbus axis {axis_name!r} field 'target_window_m' must be a positive number or null")
 
 
 def _validate_fposbapi_component(component: Mapping[str, Any], axes_cfg: Mapping[str, Any]) -> None:

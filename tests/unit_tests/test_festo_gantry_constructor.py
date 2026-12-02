@@ -66,7 +66,7 @@ def patched_edcon_axis(mocker):
     axes: dict[str, MagicMock] = {}
     mock_cls = mocker.patch("applied_motion.gantry_factory.EdconAxis", autospec=True)
 
-    def create_axis(name, ip, run_referencing=True, min_position=None, max_position=None):
+    def create_axis(name, ip, run_referencing=True, min_position=None, max_position=None, **_kwargs):
         axis = MagicMock(spec=EdconAxis)
         axis.name = name
         axis.ip = ip
@@ -166,6 +166,22 @@ def test_partial_axis_order_preserves_inventory_and_controls_modbus_homing(patch
     gantry.close()
 
 
+def test_modbus_home_force_false_keeps_axis_order_and_passes_force(patched_edcon_axis):
+    _, axes = patched_edcon_axis
+    config = copy.deepcopy(_MODBUS_CONFIG)
+    config["component_config"]["components"]["gantry_1"]["axis_order"] = ["Y"]
+
+    gantry = Gantry(config=config)
+    home_calls = []
+    axes["X"].home.side_effect = lambda **kw: home_calls.append(("X", kw))
+    axes["Y"].home.side_effect = lambda **kw: home_calls.append(("Y", kw))
+
+    gantry.home(force=False)
+
+    assert home_calls == [("Y", {"force": False}), ("X", {"force": False})]
+    gantry.close()
+
+
 def test_axis_order_is_optional_for_both_backends(patched_edcon_axis, patched_fposbapi_client):
     modbus_config = copy.deepcopy(_MODBUS_CONFIG)
     modbus_config["component_config"]["components"]["gantry_1"].pop("axis_order")
@@ -249,6 +265,29 @@ def test_provider_rejects_invalid_axis_data_and_references(patched_edcon_axis):
     unknown_order["component_config"]["components"]["gantry_1"]["axis_order"] = ["Z"]
     with pytest.raises(ValueError, match="axis_order references unknown axes"):
         Gantry(config=unknown_order)
+
+
+def test_modbus_axis_target_window_is_passed_to_the_axis(patched_edcon_axis):
+    mock_cls, _ = patched_edcon_axis
+    config = copy.deepcopy(_MODBUS_CONFIG)
+    config["component_config"]["components"]["gantry_1"]["axes"]["X"]["target_window_m"] = 5e-5
+
+    gantry = Gantry(config=config)
+
+    windows = {c.kwargs["name"]: c.kwargs["target_window_m"] for c in mock_cls.call_args_list}
+    assert windows == {"X": 5e-5, "Y": None}
+    gantry.close()
+
+
+@pytest.mark.parametrize("bad", [0, -5e-5, "5e-5", True])
+def test_provider_rejects_invalid_target_window(patched_edcon_axis, bad):
+    mock_cls, _ = patched_edcon_axis
+    config = copy.deepcopy(_MODBUS_CONFIG)
+    config["component_config"]["components"]["gantry_1"]["axes"]["X"]["target_window_m"] = bad
+
+    with pytest.raises(ValueError, match="target_window_m"):
+        Gantry(config=config)
+    mock_cls.assert_not_called()
 
 
 def test_fposbapi_provider_rejects_invalid_interface_and_axis_data(patched_fposbapi_client):

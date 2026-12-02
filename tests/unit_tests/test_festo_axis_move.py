@@ -12,7 +12,7 @@ Coverage areas
 
   - Normal path: position and velocity are validated, overshoot is
     clamped, and the result of ``position_task`` is returned.
-  - Fallback values when ``_valid_position`` or ``_valid_velocity`` raise.
+  - ``ValueError`` (no motion) when ``_valid_position`` or ``_valid_velocity`` raise.
   - Absolute vs relative positioning controlled by the
     ``position_type`` kwarg.
   - Timeout path: a worker thread is launched, joined with the supplied
@@ -26,11 +26,14 @@ Coverage areas
     ``referencing_task`` are all called in the correct order.
 """
 
-from threading import Event
+from threading import Event, current_thread
+from time import monotonic
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+from edcon.profidrive.telegram111 import Telegram111
 
+from applied_motion.applied_motion import MovementError
 from applied_motion.backends.edcon_axis import EdconAxis
 
 
@@ -89,6 +92,8 @@ def _make_move_axis(
     axis.current_fault_code = MagicMock(return_value=0)
     axis.acknowledge_faults = MagicMock(return_value=True)
     axis.enable_powerstage = MagicMock(return_value=True)
+    axis.fault_present = MagicMock(return_value=False)
+    axis.ready_for_motion = MagicMock(return_value=True)
     return axis
 
 
@@ -185,6 +190,64 @@ class TestEdconAxisMoveNoTimeout:
         axis.stop_motion_task.assert_not_called()
 
 
+class TestEdconAxisMoveConversionError:
+    """A position or velocity that cannot be converted to drive units must fail the move before any motion. The
+    old fallback moved the axis to -5 drive units (-5 um, i.e. next to zero) at 5 drive units (5 mm/s) instead."""
+
+    @pytest.mark.parametrize("velocity", ["abc", None, float("nan")])
+    def test_bad_velocity_raises_without_motion(self, velocity):
+        axis = _make_move_axis()
+        with pytest.raises(ValueError, match="velocity"):
+            axis.move(position=50, velocity=velocity)
+        axis.position_task.assert_not_called()
+
+    def test_position_conversion_error_raises_without_motion(self):
+        axis = _make_move_axis()
+        to_mm = axis._valid_position
+
+        def _failing_to_drive_units(value, unit, invert=False):
+            if not invert:
+                raise OverflowError("cannot convert")
+            return to_mm(value, unit, invert=invert)
+
+        axis._valid_position = _failing_to_drive_units
+        with pytest.raises(ValueError, match="position"):
+            axis.move(position=50, velocity=100)
+        axis.position_task.assert_not_called()
+
+
+class TestEdconAxisMoveDriveUnits:
+    """Positions are rounded to the nearest drive unit (1 um here) instead of truncated, and a velocity below one
+    drive unit (1 mm/s here), which truncation turned into a setpoint of 0, is rejected before any motion."""
+
+    def test_position_rounded_to_nearest_drive_unit(self):
+        axis = _make_move_axis()
+        axis.move(position=12.3459, velocity=5)  # 12345.9 um
+        assert axis.position_task.call_args.args[0] == 12346
+
+    def test_exact_position_not_lost_to_float_error(self):
+        axis = _make_move_axis()
+        axis.move(position=1.001, velocity=5)  # 1.001 * 1000 == 1000.9999999999999
+        assert axis.position_task.call_args.args[0] == 1001
+
+    def test_negative_position_rounded_to_nearest_drive_unit(self):
+        axis = _make_move_axis()
+        axis.move(position=-12.3459, velocity=5)
+        assert axis.position_task.call_args.args[0] == -12346
+
+    @pytest.mark.parametrize("velocity", [0.5, 0, -10])
+    def test_velocity_below_one_drive_unit_rejected(self, velocity):
+        axis = _make_move_axis()
+        with pytest.raises(ValueError, match="velocity"):
+            axis.move(position=10, velocity=velocity)
+        axis.position_task.assert_not_called()
+
+    def test_velocity_of_one_drive_unit_accepted(self):
+        axis = _make_move_axis()
+        axis.move(position=10, velocity=1)
+        assert axis.position_task.call_args.args[1] == 1
+
+
 # ---------------------------------------------------------------------------
 # EdconAxis.move() — timeout path
 # ---------------------------------------------------------------------------
@@ -252,6 +315,35 @@ class TestEdconAxisMoveWithTimeout:
         assert result is False
 
 
+class TestEdconAxisMoveTimeoutThread:
+    """After a timed-out move is stopped, ``move()`` waits a bounded time (1 s) for the ``position_task`` thread,
+    not a second full ``timeout``: a stuck drive otherwise makes every timed move take twice its timeout. The thread
+    is a daemon so a ``position_task`` that never returns cannot keep the process from exiting."""
+
+    def test_move_thread_is_daemon(self):
+        axis = _make_move_axis()
+        daemon_flags = []
+        axis.position_task.side_effect = lambda *a, **kw: daemon_flags.append(current_thread().daemon) or True
+        axis.move(position=5_000, velocity=100, timeout=5)
+        assert daemon_flags == [True]
+
+    def test_join_after_stop_is_bounded(self):
+        axis = _make_move_axis()
+        released = Event()
+        axis.position_task.side_effect = lambda *a, **kw: released.wait(timeout=10)  # never ends on its own
+        timeout = 2.0
+
+        start = monotonic()
+        result = axis.move(position=5_000, velocity=100, timeout=timeout)
+        elapsed = monotonic() - start
+        released.set()
+
+        assert result is False
+        axis.stop_motion_task.assert_called_once()
+        # timeout + 1 s bounded join; the unbounded version waits timeout + timeout = 4 s
+        assert elapsed < timeout + 1.5
+
+
 # ---------------------------------------------------------------------------
 # EdconAxis.home()
 # ---------------------------------------------------------------------------
@@ -299,6 +391,181 @@ class TestEdconAxisHome:
         call_log: list[str] = []
         axis.acknowledge_faults.side_effect = lambda: call_log.append("acknowledge_faults")
         axis.enable_powerstage.side_effect = lambda: call_log.append("enable_powerstage")
-        axis.referencing_task.side_effect = lambda **kw: call_log.append("referencing_task")
+        axis.referencing_task.side_effect = lambda **kw: call_log.append("referencing_task") or True
         axis.home()
         assert call_log == ["acknowledge_faults", "enable_powerstage", "referencing_task"]
+
+    def test_failed_referencing_raises(self):
+        """``referencing_task`` returns False when the drive faults during the reference run or is not ready for
+        motion. The axis then has no valid zero point, so ``home()`` must raise instead of returning normally."""
+        axis = self._make_home_axis()
+        axis.referencing_task.return_value = False
+        with pytest.raises(MovementError, match="TEST"):
+            axis.home()
+
+    def test_successful_referencing_returns_true(self):
+        axis = self._make_home_axis()
+        axis.referencing_task.return_value = True
+        assert axis.home() is True
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.move() — fault reason lookup
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisMoveFaultLookup:
+    """``fault_string()`` is edcon's ``await_fault_code()``, which polls until a non-zero fault code appears and
+    gives up after 0.5 s. ``move()`` must only call it when a fault code is present, or every fault-free move
+    waits the full 0.5 s before the drive is commanded."""
+
+    def test_fault_string_not_called_without_fault(self):
+        axis = _make_move_axis()
+        axis.current_fault_code.return_value = 0
+        axis.move(position=50, velocity=100)
+        axis.fault_string.assert_not_called()
+        axis.position_task.assert_called_once()
+
+    def test_fault_string_called_when_fault_present(self):
+        axis = _make_move_axis()
+        axis.current_fault_code.return_value = 126
+        axis.move(position=50, velocity=100)
+        axis.fault_string.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.move() — fault acknowledge and power-stage enable
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisMovePowerStage:
+    """``acknowledge_faults()`` and ``enable_powerstage()`` each pulse a control bit with 0.1 s pauses, and
+    ``enable_powerstage()`` switches the power stage off for 0.1 s even when it is already on. ``move()`` must
+    call them only when the drive needs it: a fault is present, or the drive is not ready for motion."""
+
+    def test_enabled_axis_without_fault_is_not_toggled(self):
+        axis = _make_move_axis()
+        axis.move(position=50, velocity=100)
+        axis.acknowledge_faults.assert_not_called()
+        axis.enable_powerstage.assert_not_called()
+        axis.position_task.assert_called_once()
+
+    def test_fault_is_acknowledged_before_the_move(self):
+        axis = _make_move_axis()
+        call_log = []
+        axis.fault_present.return_value = True
+        axis.acknowledge_faults.side_effect = lambda: call_log.append("acknowledge_faults")
+        axis.position_task.side_effect = lambda *a, **kw: call_log.append("position_task") or True
+        axis.move(position=50, velocity=100)
+        assert call_log == ["acknowledge_faults", "position_task"]
+
+    def test_disabled_axis_is_enabled_before_the_move(self):
+        axis = _make_move_axis()
+        call_log = []
+        axis.ready_for_motion.return_value = False
+        axis.enable_powerstage.side_effect = lambda: call_log.append("enable_powerstage") or True
+        axis.position_task.side_effect = lambda *a, **kw: call_log.append("position_task") or True
+        axis.move(position=50, velocity=100)
+        assert call_log == ["enable_powerstage", "position_task"]
+
+    def test_move_fails_without_task_when_power_stage_cannot_be_enabled(self):
+        axis = _make_move_axis()
+        axis.ready_for_motion.return_value = False
+        axis.enable_powerstage.return_value = False
+        assert axis.move(position=50, velocity=100) is False
+        axis.position_task.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.move(profile=...) — per-move acceleration / deceleration overrides
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisMoveProfile:
+    """``profile={"acc_pct": ..., "dec_pct": ...}`` lowers the drive's acceleration / deceleration for one move
+    (gentler start and landing, less overshoot and ringing). The overrides go to the drive with the position task
+    and are restored afterwards, so the next move without a profile runs at the previous values."""
+
+    def _make_profile_axis(self) -> EdconAxis:
+        axis = _make_move_axis()
+        axis.telegram = Telegram111()
+        axis.over_acc = 100.0
+        axis.over_dec = 100.0
+        return axis
+
+    def test_overrides_active_during_task_and_restored_after(self):
+        axis = self._make_profile_axis()
+        seen = []
+        axis.position_task.side_effect = lambda *a, **kw: seen.append((axis.over_acc, axis.over_dec)) or True
+
+        assert axis.move(position=50, velocity=100, profile={"acc_pct": 25, "dec_pct": 50}) is True
+
+        assert seen == [(25.0, 50.0)]
+        assert (axis.over_acc, axis.over_dec) == (100.0, 100.0)
+
+    def test_overrides_restored_when_task_raises(self):
+        axis = self._make_profile_axis()
+        axis.position_task.side_effect = RuntimeError("drive fault")
+
+        with pytest.raises(RuntimeError):
+            axis.move(position=50, velocity=100, profile={"acc_pct": 25})
+
+        assert (axis.over_acc, axis.over_dec) == (100.0, 100.0)
+
+    def test_overrides_apply_on_timeout_path(self):
+        axis = self._make_profile_axis()
+        seen = []
+        axis.position_task.side_effect = lambda *a, **kw: seen.append(axis.over_dec) or True
+
+        axis.move(position=50, velocity=100, timeout=5, profile={"dec_pct": 25})
+
+        assert seen == [25.0]
+        assert axis.over_dec == 100.0
+
+    @pytest.mark.parametrize(
+        "profile", [{"acc_pct": 0}, {"dec_pct": 150}, {"acc_pct": "25"}, {"jerk_pct": 10}, [25, 25]]
+    )
+    def test_invalid_profile_rejected_before_motion(self, profile):
+        axis = self._make_profile_axis()
+        with pytest.raises(ValueError, match="profile"):
+            axis.move(position=50, velocity=100, profile=profile)
+        axis.position_task.assert_not_called()
+        assert (axis.over_acc, axis.over_dec) == (100.0, 100.0)
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.home(force=...) — skip the referencing run when already referenced
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisHomeForce:
+    """``home(force=False)`` is the recovery call after an emergency stop: acknowledge faults and re-enable the
+    power stage, but do not drive an axis that still has a valid reference back to its reference switch.
+    ``home()`` / ``home(force=True)`` keep re-referencing every time."""
+
+    def _make_home_axis(self, referenced: bool) -> EdconAxis:
+        axis = object.__new__(EdconAxis)
+        axis.name = "TEST"
+        axis.acknowledge_faults = MagicMock()
+        axis.enable_powerstage = MagicMock(return_value=True)
+        axis.referencing_task = MagicMock(return_value=True)
+        axis.referenced = MagicMock(return_value=referenced)
+        return axis
+
+    def test_force_false_skips_referencing_when_referenced(self):
+        axis = self._make_home_axis(referenced=True)
+        assert axis.home(force=False) is True
+        axis.acknowledge_faults.assert_called_once()
+        axis.enable_powerstage.assert_called_once()
+        axis.referencing_task.assert_not_called()
+
+    def test_force_false_references_unreferenced_axis(self):
+        axis = self._make_home_axis(referenced=False)
+        axis.home(force=False)
+        axis.referencing_task.assert_called_once_with(nonblocking=False)
+
+    @pytest.mark.parametrize("kwargs", [{}, {"force": True}])
+    def test_default_and_force_true_rereference_referenced_axis(self, kwargs):
+        axis = self._make_home_axis(referenced=True)
+        axis.home(**kwargs)
+        axis.referencing_task.assert_called_once_with(nonblocking=False)

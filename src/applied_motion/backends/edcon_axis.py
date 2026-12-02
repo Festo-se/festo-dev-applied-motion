@@ -20,14 +20,56 @@ with the FPosBAPI backend instead.
 """
 
 import logging
+from collections.abc import Callable, Mapping
 from math import inf
+from typing import cast
 
 from threading import Thread
 
 from edcon.edrive.com_modbus import ComModbus
 from edcon.edrive.motion_handler import MotionHandler
 
+from applied_motion.backends import edcon_mailbox
+
 logger = logging.getLogger(__name__)
+
+# After a timed-out move is stopped, wait this long for the position_task thread to exit. stop_motion_task() has
+# already waited for standstill, so the thread only has to notice; the wait must not scale with the move timeout.
+_STOP_JOIN_TIMEOUT_S = 1.0
+
+
+_PROFILE_KEYS = ("acc_pct", "dec_pct")
+
+
+def _validated_profile(profile: object) -> dict[str, float]:
+    """Return the acceleration / deceleration overrides of a move profile.
+
+    Args:
+        profile: Mapping with optional ``acc_pct`` and ``dec_pct`` keys, each a
+            percentage of the drive's configured maximum, in (0, 100].
+
+    Returns:
+        The given overrides as floats.
+
+    Raises:
+        ValueError: If *profile* is not a mapping, has unknown keys, or a value
+            is not a number in (0, 100].
+    """
+    if not isinstance(profile, Mapping):
+        raise ValueError(f"profile must be a mapping with keys {_PROFILE_KEYS}, got {profile!r}")
+    unknown = [key for key in profile if key not in _PROFILE_KEYS]
+    if unknown:
+        raise ValueError(f"profile has unknown keys {unknown}; expected {_PROFILE_KEYS}")
+    overrides: dict[str, float] = {}
+    for key, value in cast(Mapping[str, object], profile).items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 100:
+            raise ValueError(f"profile {key!r} must be a percentage in (0, 100], got {value!r}")
+        overrides[key] = float(value)
+    return overrides
+
+
+# torqueActDrive (P1.151.0, REAL, N m): actual torque of the motor, read through the parameter mailbox
+TORQUE_ACT_PNU = 11070
 
 # Drive parameter (PNU) reference — useful when extending move()/limit handling:
 #   working stroke: P1.1196.0.0, PNU 11298.0
@@ -40,6 +82,10 @@ logger = logging.getLogger(__name__)
 #   Offset position relative: P1.102222.0.0, PNU 13072.0
 #   Limit value remaining distance: P1.4685.0.0, PNU 11627.0
 # TODO: INDICATE WHICH FIRMWARE VERSION THIS IS SUPPORTEDBY (DEPENDENT ON EDCON)
+
+# Target position window: P1.469.0.0, PNU 11153 (trxWindow, REAL, metres). The drive reports "target position
+# reached" (ZSW1 bit 10), which ends a blocking position_task, once the axis is within this distance of the target.
+_PNU_TARGET_WINDOW = 11153
 
 
 # TODO: Process Data communnication failed error on exiting a running program where drive is connected
@@ -75,6 +121,7 @@ class EdconAxis(MotionHandler):
         run_referencing: bool = False,
         max_position: float = inf,
         min_position: float = -inf,
+        target_window_m: float | None = None,
     ) -> None:
         """Initialise the axis and establish a Modbus connection.
 
@@ -98,12 +145,26 @@ class EdconAxis(MotionHandler):
                 traversing toward the actual endstop is interrupted because the interia of
                 the motion causes the drive to overshoot the limit position, throwing an error
                 and interrupting the power stage on state.
+            target_window_m: Optional target position window in metres, written to the
+                drive (PNU 11153) during construction. A move ends when the axis is within
+                this distance of its target, so the window bounds the final position error.
+                The drive does not store the value across a power cycle, so it is written on
+                every construction. ``None`` (default) leaves the drive's value unchanged.
+
+        Raises:
+            ValueError: If ``target_window_m`` is given and is not a positive number.
         """
+        if target_window_m is not None and (
+            isinstance(target_window_m, bool) or not isinstance(target_window_m, (int, float)) or target_window_m <= 0
+        ):
+            raise ValueError(f"target_window_m must be a positive number of metres, got {target_window_m!r}")
         self.name = name
         self.ip = ip
         self._closed = False
         self._motion_handler_initialized = False
         self.com = ComModbus(self.ip)
+        # Before any PNU access (the reads below): serialise mailbox transactions and poll for completion.
+        edcon_mailbox.install(self.com)
         super().__init__(self.com)
         self._motion_handler_initialized = True
         self.acknowledge_faults()
@@ -154,6 +215,9 @@ class EdconAxis(MotionHandler):
             self.max_position,
         )
 
+        if target_window_m is not None:
+            self._configure_target_window(float(target_window_m))
+
         if self.fault_present():
             logger.warning("Axis '%s': fault present on init", self.name)
         logger.debug("Axis '%s' fault string: %s", self.name, self.fault_string())
@@ -164,6 +228,30 @@ class EdconAxis(MotionHandler):
         if run_referencing:
             logger.info("Axis '%s': referencing requested during initialization", self.name)
             self.home()
+
+    def _configure_target_window(self, target_window_m: float) -> None:
+        """Write the target position window (PNU 11153), read it back and log both values.
+
+        Args:
+            target_window_m: Target position window in metres.
+        """
+        written = self.com.write_pnu(_PNU_TARGET_WINDOW, value=target_window_m)
+        read_back = self.com.read_pnu(_PNU_TARGET_WINDOW)
+        logger.info(
+            "Axis '%s': target window (PNU %s) set to %s m, read back %s m",
+            self.name,
+            _PNU_TARGET_WINDOW,
+            target_window_m,
+            read_back,
+        )
+        if not written or read_back is None or abs(read_back - target_window_m) > 1e-9:
+            logger.warning(
+                "Axis '%s': target window not applied (write ok=%s, requested %s m, read back %s m)",
+                self.name,
+                written,
+                target_window_m,
+                read_back,
+            )
 
     def close(self) -> None:
         """Disable the power stage and release this axis's Modbus I/O.
@@ -241,19 +329,39 @@ class EdconAxis(MotionHandler):
         return hash((self.name, self.ip))
 
     # TODO: Use attrs?
-    def home(self) -> bool:
+    def home(self, force: bool = True) -> bool:
         """Home the axis by running a referencing task.
 
         Acknowledges any faults, enables the power stage, and then
         executes a blocking referencing task to establish the axis zero
         point.
+
+        Args:
+            force: When ``True`` (default), always run the referencing task.
+                When ``False``, skip it if the drive already reports a valid
+                reference, so the call only acknowledges faults and enables
+                the power stage (e.g. recovery after an emergency stop)
+                without moving the axis to its reference switch.
+
+        Raises:
+            MovementError: If the referencing task reports failure (fault
+                during the run, or the drive not ready for motion).
         """
-        logger.info("Axis '%s': starting homing sequence", self.name)
+        logger.info("Axis '%s': starting homing sequence (force=%s)", self.name, force)
         self.acknowledge_faults()
         self.enable_powerstage()
+        if not force and self.referenced():
+            logger.info("Axis '%s': already referenced, referencing run skipped", self.name)
+            return True
         res = self.referencing_task(nonblocking=False)
 
         logger.info("Axis '%s': homing result=%s", self.name, res)
+        if not res:
+            # Local import: applied_motion.applied_motion imports this module.
+            from applied_motion.applied_motion import MovementError
+
+            logger.error("Axis '%s': referencing run failed, axis has no valid reference", self.name)
+            raise MovementError(f"Axis '{self.name}': referencing run failed")
         logger.info("Axis '%s': homing complete", self.name)
         return res
 
@@ -312,6 +420,62 @@ class EdconAxis(MotionHandler):
         _mm_unit = {"distance": {"unit": "m", "power": 1, "power_of_ten": -3}}
         return self._valid_position(super().current_position(), _mm_unit, invert=True)
 
+    def read_torque(self) -> float | None:
+        """Read the drive's actual torque through the parameter mailbox.
+
+        One mailbox transaction (a few Modbus round trips). Safe to call from a monitoring thread while the axis
+        moves: mailbox transactions on this connection are serialised.
+
+        Returns:
+            Actual torque in N m, or ``None`` when the read failed.
+        """
+        value = self.com.read_pnu(TORQUE_ACT_PNU)
+        return None if value is None else float(value)
+
+    def add_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
+        """Call ``listener(in_data, out_data)`` after every cyclic I/O exchange with the drive (about every 10 ms).
+
+        ``in_data`` / ``out_data`` are the raw 56-byte process data blocks of that cycle (telegram 111 in bytes
+        0-23, extended process data after). Listeners run on the I/O thread, so they must return quickly. An
+        exception in a listener is logged and the listener is removed: edcon stops the I/O thread on any exception
+        from a cycle, which would leave the axis without process data.
+
+        Args:
+            listener: Callable taking the cycle's input and output bytes.
+        """
+        listeners: list[Callable[[bytes, bytes], None]] | None = getattr(self, "_io_listeners", None)
+        if listeners is None:
+            listeners = self._io_listeners = []
+            com = self.com
+            perform_io = com.perform_io
+
+            def perform_io_with_listeners() -> None:
+                perform_io()
+                for fn in tuple(listeners):
+                    try:
+                        fn(com.in_data, com.out_data)
+                    except Exception:
+                        logger.exception("Axis '%s': I/O listener %r failed and was removed", self.name, fn)
+                        listeners.remove(fn)
+
+            # The running IOThread holds the bound method it was started with; future start_io() calls use the
+            # instance attribute.
+            setattr(com, "perform_io", perform_io_with_listeners)  # noqa: B010
+            io_thread = getattr(com, "io_thread", None)
+            if io_thread is not None:
+                io_thread.perform_io = perform_io_with_listeners
+        listeners.append(listener)
+
+    def remove_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
+        """Stop calling a listener added with :meth:`add_io_listener` (no-op if it is not registered).
+
+        Args:
+            listener: The callable passed to :meth:`add_io_listener`.
+        """
+        listeners = getattr(self, "_io_listeners", None)
+        if listeners is not None and listener in listeners:
+            listeners.remove(listener)
+
     def _clamped_target(self, position, positioning_type):
         current = self.get_current_axis_position()
 
@@ -347,10 +511,19 @@ class EdconAxis(MotionHandler):
                 - ``position_type`` (``str``): ``"absolute"`` for an absolute
                   target position or ``"relative"`` for a relative displacement.
                   When omitted the move is treated as **absolute**.
+                - ``profile`` (``Mapping``): optional ``acc_pct`` / ``dec_pct``
+                  acceleration and deceleration overrides in percent of the
+                  drive's configured maximum, applied for this move only.
 
         Returns:
             ``True`` if the motion task succeeded, ``False`` otherwise.
+
+        Raises:
+            ValueError: If ``profile`` is malformed (checked before any motion).
         """
+        profile = kwargs.pop("profile", None)
+        if profile is not None:
+            return self._move_with_profile(_validated_profile(profile), position, velocity, timeout, **kwargs)
         # TODO: check valid move parameters against internal set values
         # e.g. Position limit, velocity limit, acceleration limit, etc.
         # if not valid, raise exception
@@ -367,17 +540,7 @@ class EdconAxis(MotionHandler):
 
         clamped_position = self._clamped_target(position, positioning_type)
         logger.debug("Axis '%s': processing move — clamped_position=%s", self.name, clamped_position)
-        try:
-            validated_position = int(self._valid_position(clamped_position, self.input_pos_unit))
-        except Exception:
-            logger.exception("Axis '%s': failed to validate position", self.name)
-            validated_position = -5  # TODO: This seems bad and wrong
-
-        try:
-            validated_velocity = int(self._valid_velocity(velocity, self.input_vel_unit))
-        except Exception:
-            logger.exception("Axis '%s': failed to validate velocity", self.name)
-            validated_velocity = 5  # TODO: This seems bad and wrong
+        validated_position, validated_velocity = self._to_drive_units(clamped_position, position, velocity)
         logger.debug(
             "Axis '%s': processing move — validated_position=%s  validated_velocity=%s",
             self.name,
@@ -390,9 +553,13 @@ class EdconAxis(MotionHandler):
 
         # self.acknowledge_faults()
 
-        logger.debug(
-            "Axis '%s': fault_string=%s  fault_code=%s", self.name, self.fault_string(), self.current_fault_code()
-        )
+        # fault_string() waits for a non-zero fault code (edcon await_fault_code, 0.5 s timeout), so calling it here
+        # added 0.5 s to every move when no fault was present. Look up the reason only when there is a fault.
+        fault_code = self.current_fault_code()
+        if fault_code:
+            logger.debug("Axis '%s': fault_string=%s  fault_code=%s", self.name, self.fault_string(), fault_code)
+        else:
+            logger.debug("Axis '%s': fault_code=%s", self.name, fault_code)
         validated_position = self._check_overshoot(validated_position, absolute=positioning_type)
         logger.debug(
             "Axis '%s': clamped_position=%s  validated_velocity=%s", self.name, validated_position, validated_velocity
@@ -407,14 +574,16 @@ class EdconAxis(MotionHandler):
             logger.info("Axis '%s': already at target drive position %s, skipping move", self.name, validated_position)
             return True
         result: bool = False
-        # TODO: Check powerstage enabled, attempt enable if not
-        # TODO:
         # TODO: Check for CRITICAL error stages,
-        # TODO: ack faults,
-        # TODO: then move.
         # TODO: Incorporate jog mode into this function?
-        self.acknowledge_faults()
-        self.enable_powerstage()
+        # Acknowledge and enable only when needed: both edcon calls pulse a control bit with 0.1 s pauses, and
+        # enable_powerstage() drops ON (power stage off) for 0.1 s even when the axis is already enabled.
+        if self.fault_present():
+            self.acknowledge_faults()
+        if not self.ready_for_motion() and not self.enable_powerstage():
+            # e.g. STO active or the drive refuses to switch on: do not start a task that cannot run
+            logger.error("Axis '%s': power stage could not be enabled, move not started", self.name)
+            return False
         if timeout is None:
             result = self.position_task(
                 validated_position,
@@ -432,7 +601,9 @@ class EdconAxis(MotionHandler):
                         absolute=positioning_type,
                         nonblocking=False,
                     )
-                )
+                ),
+                # A thread that never returns (e.g. an unresponsive drive) must not keep the process alive.
+                daemon=True,
             )
             move_thread.start()
             move_thread.join(timeout=timeout)
@@ -440,16 +611,88 @@ class EdconAxis(MotionHandler):
                 logger.warning("Axis '%s': move timed out after %ss — sending stop motion task", self.name, timeout)
                 self.stop_motion_task()
                 # Wait for the thread to actually exit before returning; 50 ms is not enough.
-                move_thread.join(timeout=timeout)
+                move_thread.join(timeout=_STOP_JOIN_TIMEOUT_S)
                 if move_thread.is_alive():
                     logger.error(
-                        f"Axis '%s': position_task thread still alive {timeout}s after stop command", self.name
+                        "Axis '%s': position_task thread still alive %ss after stop command",
+                        self.name,
+                        _STOP_JOIN_TIMEOUT_S,
                     )
             else:
                 result = _result_box[0] if _result_box else False  # TODO: AllTrue?
 
         logger.info("Axis '%s': motion task complete, result=%s", self.name, result)
         return result
+
+    def _move_with_profile(
+        self,
+        overrides: Mapping[str, float],
+        position: int | float,
+        velocity: int | float,
+        timeout: int | None,
+        **kwargs,
+    ) -> bool:
+        """Run [`move`][applied_motion.backends.edcon_axis.EdconAxis.move] with acceleration / deceleration overrides.
+
+        The overrides are written into the telegram before the move and go to
+        the drive with the position task; the previous values are restored
+        afterwards, also when the move fails or raises.
+
+        Args:
+            overrides: Validated ``acc_pct`` / ``dec_pct`` percentages.
+            position: Target position in mm.
+            velocity: Move velocity in mm/s.
+            timeout: Optional move time limit in seconds.
+            **kwargs: Remaining ``move`` keyword arguments.
+
+        Returns:
+            The result of the move.
+        """
+        saved_acc, saved_dec = self.over_acc, self.over_dec
+        try:
+            if "acc_pct" in overrides:
+                self.over_acc = overrides["acc_pct"]
+            if "dec_pct" in overrides:
+                self.over_dec = overrides["dec_pct"]
+            logger.debug("Axis '%s': move profile acc=%s%% dec=%s%%", self.name, self.over_acc, self.over_dec)
+            return self.move(position, velocity, timeout, **kwargs)
+        finally:
+            self.over_acc, self.over_dec = saved_acc, saved_dec
+
+    def _to_drive_units(
+        self, clamped_position: int | float, position: int | float, velocity: int | float
+    ) -> tuple[int, int]:
+        """Convert a clamped target (mm) and a velocity (mm/s) to drive units.
+
+        Args:
+            clamped_position: Target in mm after clamping to the axis limits.
+            position: The caller's position, for error messages.
+            velocity: The caller's velocity in mm/s.
+
+        Returns:
+            ``(position, velocity)`` in drive units.
+
+        Raises:
+            ValueError: If a value cannot be converted, or the velocity is below
+                one drive velocity unit.
+        """
+        # A value that cannot be converted to drive units fails the move; there is no safe substitute target.
+        try:
+            # Round to the nearest drive unit: int() truncation sent e.g. 12.3459 mm as 12345 um instead of 12346.
+            validated_position = round(self._valid_position(clamped_position, self.input_pos_unit))
+        except Exception as exc:
+            logger.exception("Axis '%s': failed to validate position", self.name)
+            raise ValueError(f"Axis '{self.name}': invalid position {position!r}: {exc}") from exc
+
+        try:
+            validated_velocity = int(self._valid_velocity(velocity, self.input_vel_unit))
+        except Exception as exc:
+            logger.exception("Axis '%s': failed to validate velocity", self.name)
+            raise ValueError(f"Axis '{self.name}': invalid velocity {velocity!r}: {exc}") from exc
+        if validated_velocity < 1:
+            # e.g. 0.5 mm/s at 1 mm/s per drive unit was truncated to a velocity setpoint of 0
+            raise ValueError(f"Axis '{self.name}': velocity {velocity!r} is below 1 drive velocity unit")
+        return validated_position, validated_velocity
 
     def _check_overshoot(self, validated_position: int, absolute: bool) -> int:
         """Clamp *validated_position* to the device's stored SW limits.

@@ -13,7 +13,7 @@ No hardware or network connection required.  All tests either use the
 or construct bare instances via ``object.__new__`` for equality tests.
 """
 
-from unittest.mock import patch, MagicMock
+from unittest.mock import call, patch, MagicMock
 
 import pytest
 
@@ -241,3 +241,54 @@ class TestEdconAxisClose:
 
         disable_powerstage.assert_called_once_with()
         axis_mock._mock_com.stop_io.assert_called_once_with()
+
+
+class TestEdconAxisTargetWindow:
+    """The drive ends a move once the axis is inside its target window (PNU 11153, metres). Its default is wide
+    (about +-0.6 mm on our drives), so a move can stop that far from the target and a smaller correction move does
+    nothing. ``target_window_m`` writes a tighter window at construction; the drive loses it on a power cycle."""
+
+    @pytest.fixture()
+    def make_axis(self, axis_mock):
+        """Build further axes under the ``axis_mock`` patches (ComModbus and MotionHandler stay mocked)."""
+        mock_com = axis_mock._mock_com
+        pnu_values = {11153: 0.0}
+        base_read = mock_com.read_pnu.side_effect
+
+        def _write_pnu(pnu, subindex=0, value=0, forced_format=None):
+            pnu_values[pnu] = value
+            return True
+
+        mock_com.write_pnu.side_effect = _write_pnu
+        mock_com.read_pnu.side_effect = lambda pnu, *a, **kw: pnu_values.get(pnu, base_read(pnu))
+
+        def _make(**kwargs):
+            mock_com.reset_mock()
+            return EdconAxis(name="X", ip="127.0.0.9", **kwargs)
+
+        return _make
+
+    def test_target_window_written_and_read_back(self, make_axis, caplog):
+        with caplog.at_level("INFO", logger="applied_motion"):
+            axis = make_axis(target_window_m=5e-5)
+        axis.com.write_pnu.assert_called_once_with(11153, value=5e-5)
+        assert call(11153) in axis.com.read_pnu.call_args_list
+        assert "target window" in caplog.text
+
+    def test_no_write_without_target_window(self, make_axis):
+        axis = make_axis()
+        axis.com.write_pnu.assert_not_called()
+
+    def test_read_back_mismatch_is_warned(self, make_axis, caplog):
+        axis_com = make_axis().com
+        axis_com.write_pnu.side_effect = lambda *a, **kw: False  # drive rejects the write; value stays 0.0
+        with caplog.at_level("WARNING", logger="applied_motion"):
+            make_axis(target_window_m=5e-5)
+        assert "target window not applied" in caplog.text
+
+    @pytest.mark.parametrize("bad", [0, -1e-5, "5e-5", True])
+    def test_invalid_target_window_rejected_before_connecting(self, make_axis, bad):
+        with patch("applied_motion.backends.edcon_axis.ComModbus") as mock_cls:
+            with pytest.raises(ValueError, match="target_window_m"):
+                EdconAxis(name="X", ip="127.0.0.9", target_window_m=bad)
+        mock_cls.assert_not_called()
