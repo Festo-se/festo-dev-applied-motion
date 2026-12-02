@@ -424,6 +424,8 @@ class Gantry:
             ((axis_name, (kinematic_params)),) = tuple(movement.items())
 
             if axis_name not in concurrent_working_reference:
+                # not part of this batch (non-concurrent or repeated axis): it starts the next batch
+                movements.appendleft(movement)
                 return next_batch
             else:
                 concurrent_working_reference.remove(axis_name)
