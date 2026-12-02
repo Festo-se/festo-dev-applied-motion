@@ -284,6 +284,10 @@ class EdconAxis(MotionHandler):
         Acknowledges any faults, enables the power stage, and then
         executes a blocking referencing task to establish the axis zero
         point.
+
+        Raises:
+            MovementError: If the referencing task reports failure (fault
+                during the run, or the drive not ready for motion).
         """
         logger.info("Axis '%s': starting homing sequence", self.name)
         self.acknowledge_faults()
@@ -291,6 +295,12 @@ class EdconAxis(MotionHandler):
         res = self.referencing_task(nonblocking=False)
 
         logger.info("Axis '%s': homing result=%s", self.name, res)
+        if not res:
+            # Local import: applied_motion.applied_motion imports this module.
+            from applied_motion.applied_motion import MovementError
+
+            logger.error("Axis '%s': referencing run failed, axis has no valid reference", self.name)
+            raise MovementError(f"Axis '{self.name}': referencing run failed")
         logger.info("Axis '%s': homing complete", self.name)
         return res
 
