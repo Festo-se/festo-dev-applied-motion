@@ -194,6 +194,11 @@ class TestEdconAxisMoveDriveUnits:
         axis.move(position=12.3459, velocity=5)  # 12345.9 um
         assert axis.position_task.call_args.args[0] == 12346
 
+    def test_exact_position_not_lost_to_float_error(self):
+        axis = _make_move_axis()
+        axis.move(position=1.001, velocity=5)  # 1.001 * 1000 == 1000.9999999999999
+        assert axis.position_task.call_args.args[0] == 1001
+
     def test_negative_position_rounded_to_nearest_drive_unit(self):
         axis = _make_move_axis()
         axis.move(position=-12.3459, velocity=5)
