@@ -411,14 +411,16 @@ class EdconAxis(MotionHandler):
             logger.info("Axis '%s': already at target drive position %s, skipping move", self.name, validated_position)
             return True
         result: bool = False
-        # TODO: Check powerstage enabled, attempt enable if not
-        # TODO:
         # TODO: Check for CRITICAL error stages,
-        # TODO: ack faults,
-        # TODO: then move.
         # TODO: Incorporate jog mode into this function?
-        self.acknowledge_faults()
-        self.enable_powerstage()
+        # Acknowledge and enable only when needed: both edcon calls pulse a control bit with 0.1 s pauses, and
+        # enable_powerstage() drops ON (power stage off) for 0.1 s even when the axis is already enabled.
+        if self.fault_present():
+            self.acknowledge_faults()
+        if not self.ready_for_motion() and not self.enable_powerstage():
+            # e.g. STO active or the drive refuses to switch on: do not start a task that cannot run
+            logger.error("Axis '%s': power stage could not be enabled, move not started", self.name)
+            return False
         if timeout is None:
             result = self.position_task(
                 validated_position,
