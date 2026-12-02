@@ -12,7 +12,7 @@ Coverage areas
 
   - Normal path: position and velocity are validated, overshoot is
     clamped, and the result of ``position_task`` is returned.
-  - Fallback values when ``_valid_position`` or ``_valid_velocity`` raise.
+  - ``ValueError`` (no motion) when ``_valid_position`` or ``_valid_velocity`` raise.
   - Absolute vs relative positioning controlled by the
     ``position_type`` kwarg.
   - Timeout path: a worker thread is launched, joined with the supplied
@@ -183,6 +183,32 @@ class TestEdconAxisMoveNoTimeout:
         axis = _make_move_axis()
         axis.move(position=5_000, velocity=100)
         axis.stop_motion_task.assert_not_called()
+
+
+class TestEdconAxisMoveConversionError:
+    """A position or velocity that cannot be converted to drive units must fail the move before any motion. The
+    old fallback moved the axis to -5 drive units (-5 um, i.e. next to zero) at 5 drive units (5 mm/s) instead."""
+
+    @pytest.mark.parametrize("velocity", ["abc", None, float("nan")])
+    def test_bad_velocity_raises_without_motion(self, velocity):
+        axis = _make_move_axis()
+        with pytest.raises(ValueError, match="velocity"):
+            axis.move(position=50, velocity=velocity)
+        axis.position_task.assert_not_called()
+
+    def test_position_conversion_error_raises_without_motion(self):
+        axis = _make_move_axis()
+        to_mm = axis._valid_position
+
+        def _failing_to_drive_units(value, unit, invert=False):
+            if not invert:
+                raise OverflowError("cannot convert")
+            return to_mm(value, unit, invert=invert)
+
+        axis._valid_position = _failing_to_drive_units
+        with pytest.raises(ValueError, match="position"):
+            axis.move(position=50, velocity=100)
+        axis.position_task.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
