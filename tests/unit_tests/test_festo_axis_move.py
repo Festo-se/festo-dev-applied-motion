@@ -302,3 +302,27 @@ class TestEdconAxisHome:
         axis.referencing_task.side_effect = lambda **kw: call_log.append("referencing_task")
         axis.home()
         assert call_log == ["acknowledge_faults", "enable_powerstage", "referencing_task"]
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.move() — fault reason lookup
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisMoveFaultLookup:
+    """``fault_string()`` is edcon's ``await_fault_code()``, which polls until a non-zero fault code appears and
+    gives up after 0.5 s. ``move()`` must only call it when a fault code is present, or every fault-free move
+    waits the full 0.5 s before the drive is commanded."""
+
+    def test_fault_string_not_called_without_fault(self):
+        axis = _make_move_axis()
+        axis.current_fault_code.return_value = 0
+        axis.move(position=50, velocity=100)
+        axis.fault_string.assert_not_called()
+        axis.position_task.assert_called_once()
+
+    def test_fault_string_called_when_fault_present(self):
+        axis = _make_move_axis()
+        axis.current_fault_code.return_value = 126
+        axis.move(position=50, velocity=100)
+        axis.fault_string.assert_called_once()
