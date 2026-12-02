@@ -89,6 +89,8 @@ def _make_move_axis(
     axis.current_fault_code = MagicMock(return_value=0)
     axis.acknowledge_faults = MagicMock(return_value=True)
     axis.enable_powerstage = MagicMock(return_value=True)
+    axis.fault_present = MagicMock(return_value=False)
+    axis.ready_for_motion = MagicMock(return_value=True)
     return axis
 
 
@@ -326,3 +328,46 @@ class TestEdconAxisMoveFaultLookup:
         axis.current_fault_code.return_value = 126
         axis.move(position=50, velocity=100)
         axis.fault_string.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# EdconAxis.move() — fault acknowledge and power-stage enable
+# ---------------------------------------------------------------------------
+
+
+class TestEdconAxisMovePowerStage:
+    """``acknowledge_faults()`` and ``enable_powerstage()`` each pulse a control bit with 0.1 s pauses, and
+    ``enable_powerstage()`` switches the power stage off for 0.1 s even when it is already on. ``move()`` must
+    call them only when the drive needs it: a fault is present, or the drive is not ready for motion."""
+
+    def test_enabled_axis_without_fault_is_not_toggled(self):
+        axis = _make_move_axis()
+        axis.move(position=50, velocity=100)
+        axis.acknowledge_faults.assert_not_called()
+        axis.enable_powerstage.assert_not_called()
+        axis.position_task.assert_called_once()
+
+    def test_fault_is_acknowledged_before_the_move(self):
+        axis = _make_move_axis()
+        call_log = []
+        axis.fault_present.return_value = True
+        axis.acknowledge_faults.side_effect = lambda: call_log.append("acknowledge_faults")
+        axis.position_task.side_effect = lambda *a, **kw: call_log.append("position_task") or True
+        axis.move(position=50, velocity=100)
+        assert call_log == ["acknowledge_faults", "position_task"]
+
+    def test_disabled_axis_is_enabled_before_the_move(self):
+        axis = _make_move_axis()
+        call_log = []
+        axis.ready_for_motion.return_value = False
+        axis.enable_powerstage.side_effect = lambda: call_log.append("enable_powerstage") or True
+        axis.position_task.side_effect = lambda *a, **kw: call_log.append("position_task") or True
+        axis.move(position=50, velocity=100)
+        assert call_log == ["enable_powerstage", "position_task"]
+
+    def test_move_fails_without_task_when_power_stage_cannot_be_enabled(self):
+        axis = _make_move_axis()
+        axis.ready_for_motion.return_value = False
+        axis.enable_powerstage.return_value = False
+        assert axis.move(position=50, velocity=100) is False
+        axis.position_task.assert_not_called()
