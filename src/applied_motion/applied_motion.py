@@ -10,7 +10,7 @@ Pass ``config=...`` to [`Gantry`][applied_motion.applied_motion.Gantry] to insta
 automatically from a JSON configuration dict or file.
 """
 
-from typing import Iterator, TypedDict, TypeAlias
+from typing import Iterable, Iterator, TypedDict, TypeAlias
 
 import logging
 
@@ -285,6 +285,27 @@ class Gantry:
             ``True`` if *item* is a key in ``axes``.
         """
         return item in self.axes
+
+    def set_concurrent(self, names: Iterable[str]) -> None:
+        """Set which axes may move together in later non-concurrent ``move_to`` calls.
+
+        Args:
+            names: Axis names. Unknown and duplicate names are logged with a
+                warning and skipped; an empty iterable clears the grouping so
+                every move runs on its own.
+        """
+        concurrent_axes: AxisMap = {}
+        for name in names:
+            if name not in self.axes:
+                logger.warning(
+                    "Gantry.set_concurrent: unknown axis %r skipped; known_axes=%s", name, tuple(self.axes.keys())
+                )
+            elif name in concurrent_axes:
+                logger.warning("Gantry.set_concurrent: duplicate axis %r skipped", name)
+            else:
+                concurrent_axes[name] = self.axes[name]
+        self.concurrent_axes = concurrent_axes or None
+        logger.info("Gantry.set_concurrent: concurrent axes=%s", list(concurrent_axes))
 
     def _move_dispatch(
         self,
