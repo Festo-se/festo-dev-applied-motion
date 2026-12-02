@@ -20,7 +20,7 @@ with the FPosBAPI backend instead.
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from math import inf
 from typing import cast
 
@@ -67,6 +67,9 @@ def _validated_profile(profile: object) -> dict[str, float]:
         overrides[key] = float(value)
     return overrides
 
+
+# torqueActDrive (P1.151.0, REAL, N m): actual torque of the motor, read through the parameter mailbox
+TORQUE_ACT_PNU = 11070
 
 # Drive parameter (PNU) reference — useful when extending move()/limit handling:
 #   working stroke: P1.1196.0.0, PNU 11298.0
@@ -372,6 +375,62 @@ class EdconAxis(MotionHandler):
         """
         _mm_unit = {"distance": {"unit": "m", "power": 1, "power_of_ten": -3}}
         return self._valid_position(super().current_position(), _mm_unit, invert=True)
+
+    def read_torque(self) -> float | None:
+        """Read the drive's actual torque through the parameter mailbox.
+
+        One mailbox transaction (a few Modbus round trips). Safe to call from a monitoring thread while the axis
+        moves: mailbox transactions on this connection are serialised.
+
+        Returns:
+            Actual torque in N m, or ``None`` when the read failed.
+        """
+        value = self.com.read_pnu(TORQUE_ACT_PNU)
+        return None if value is None else float(value)
+
+    def add_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
+        """Call ``listener(in_data, out_data)`` after every cyclic I/O exchange with the drive (about every 10 ms).
+
+        ``in_data`` / ``out_data`` are the raw 56-byte process data blocks of that cycle (telegram 111 in bytes
+        0-23, extended process data after). Listeners run on the I/O thread, so they must return quickly. An
+        exception in a listener is logged and the listener is removed: edcon stops the I/O thread on any exception
+        from a cycle, which would leave the axis without process data.
+
+        Args:
+            listener: Callable taking the cycle's input and output bytes.
+        """
+        listeners: list[Callable[[bytes, bytes], None]] | None = getattr(self, "_io_listeners", None)
+        if listeners is None:
+            listeners = self._io_listeners = []
+            com = self.com
+            perform_io = com.perform_io
+
+            def perform_io_with_listeners() -> None:
+                perform_io()
+                for fn in tuple(listeners):
+                    try:
+                        fn(com.in_data, com.out_data)
+                    except Exception:
+                        logger.exception("Axis '%s': I/O listener %r failed and was removed", self.name, fn)
+                        listeners.remove(fn)
+
+            # The running IOThread holds the bound method it was started with; future start_io() calls use the
+            # instance attribute.
+            setattr(com, "perform_io", perform_io_with_listeners)  # noqa: B010
+            io_thread = getattr(com, "io_thread", None)
+            if io_thread is not None:
+                io_thread.perform_io = perform_io_with_listeners
+        listeners.append(listener)
+
+    def remove_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
+        """Stop calling a listener added with :meth:`add_io_listener` (no-op if it is not registered).
+
+        Args:
+            listener: The callable passed to :meth:`add_io_listener`.
+        """
+        listeners = getattr(self, "_io_listeners", None)
+        if listeners is not None and listener in listeners:
+            listeners.remove(listener)
 
     def _clamped_target(self, position, positioning_type):
         current = self.get_current_axis_position()
