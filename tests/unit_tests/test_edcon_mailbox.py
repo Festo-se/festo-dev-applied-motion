@@ -39,6 +39,9 @@ class _FakeMailboxClient:
         if address == REG_PNU_MAILBOX_EXEC and value in (PNU_MAILBOX_EXEC_READ, PNU_MAILBOX_EXEC_WRITE):
             self._remaining = self.busy_polls
 
+    def close(self) -> None:  # ComModbus.__del__ closes its client
+        pass
+
     def write_registers(self, address: int, values: list[int]) -> None:
         self.written[self.regs.get(REG_PNU_MAILBOX_PNU, -1)] = list(values)
 
