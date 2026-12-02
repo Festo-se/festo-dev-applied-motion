@@ -26,7 +26,8 @@ Coverage areas
     ``referencing_task`` are all called in the correct order.
 """
 
-from threading import Event
+from threading import Event, current_thread
+from time import monotonic
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -250,6 +251,35 @@ class TestEdconAxisMoveWithTimeout:
         result = axis.move(position=5_000, velocity=100, timeout=0.01)
         blocked.set()
         assert result is False
+
+
+class TestEdconAxisMoveTimeoutThread:
+    """After a timed-out move is stopped, ``move()`` waits a bounded time (1 s) for the ``position_task`` thread,
+    not a second full ``timeout``: a stuck drive otherwise makes every timed move take twice its timeout. The thread
+    is a daemon so a ``position_task`` that never returns cannot keep the process from exiting."""
+
+    def test_move_thread_is_daemon(self):
+        axis = _make_move_axis()
+        daemon_flags = []
+        axis.position_task.side_effect = lambda *a, **kw: daemon_flags.append(current_thread().daemon) or True
+        axis.move(position=5_000, velocity=100, timeout=5)
+        assert daemon_flags == [True]
+
+    def test_join_after_stop_is_bounded(self):
+        axis = _make_move_axis()
+        released = Event()
+        axis.position_task.side_effect = lambda *a, **kw: released.wait(timeout=10)  # never ends on its own
+        timeout = 2.0
+
+        start = monotonic()
+        result = axis.move(position=5_000, velocity=100, timeout=timeout)
+        elapsed = monotonic() - start
+        released.set()
+
+        assert result is False
+        axis.stop_motion_task.assert_called_once()
+        # timeout + 1 s bounded join; the unbounded version waits timeout + timeout = 4 s
+        assert elapsed < timeout + 1.5
 
 
 # ---------------------------------------------------------------------------

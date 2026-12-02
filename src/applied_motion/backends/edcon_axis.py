@@ -29,6 +29,10 @@ from edcon.edrive.motion_handler import MotionHandler
 
 logger = logging.getLogger(__name__)
 
+# After a timed-out move is stopped, wait this long for the position_task thread to exit. stop_motion_task() has
+# already waited for standstill, so the thread only has to notice; the wait must not scale with the move timeout.
+_STOP_JOIN_TIMEOUT_S = 1.0
+
 # Drive parameter (PNU) reference — useful when extending move()/limit handling:
 #   working stroke: P1.1196.0.0, PNU 11298.0
 #   negative limit position: P1.4629.0.0, PNU 11584.0
@@ -432,7 +436,9 @@ class EdconAxis(MotionHandler):
                         absolute=positioning_type,
                         nonblocking=False,
                     )
-                )
+                ),
+                # A thread that never returns (e.g. an unresponsive drive) must not keep the process alive.
+                daemon=True,
             )
             move_thread.start()
             move_thread.join(timeout=timeout)
@@ -440,10 +446,12 @@ class EdconAxis(MotionHandler):
                 logger.warning("Axis '%s': move timed out after %ss — sending stop motion task", self.name, timeout)
                 self.stop_motion_task()
                 # Wait for the thread to actually exit before returning; 50 ms is not enough.
-                move_thread.join(timeout=timeout)
+                move_thread.join(timeout=_STOP_JOIN_TIMEOUT_S)
                 if move_thread.is_alive():
                     logger.error(
-                        f"Axis '%s': position_task thread still alive {timeout}s after stop command", self.name
+                        "Axis '%s': position_task thread still alive %ss after stop command",
+                        self.name,
+                        _STOP_JOIN_TIMEOUT_S,
                     )
             else:
                 result = _result_box[0] if _result_box else False  # TODO: AllTrue?
