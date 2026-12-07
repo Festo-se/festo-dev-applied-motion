@@ -87,16 +87,10 @@ def _build_modbus_gantry(
         try:
             ModbusGantryBackend(owned_axes=owned_axes).close()
         except Exception:
-            logger.exception(
-                "Failed to clean up Modbus axes after gantry construction failed"
-            )
+            logger.exception("Failed to clean up Modbus axes after gantry construction failed")
         raise
     concurrent_axis_map: AxisMap | None = (
-        {
-            axis_name: axes[axis_name]
-            for axis_name in concurrent_axis_names
-            if axis_name in axes
-        }
+        {axis_name: axes[axis_name] for axis_name in concurrent_axis_names if axis_name in axes}
         if concurrent_axis_names
         else None
     )
@@ -122,9 +116,7 @@ def _build_fposbapi_gantry(
         Gantry construction bundle for FPosBAPI backend.
     """
     client_kwargs = {"timeout": interface["timeout"]} if "timeout" in interface else {}
-    client = FPosBAPIClient(
-        ip=interface["ip"], port=interface.get("port", 1234), **client_kwargs
-    )
+    client = FPosBAPIClient(ip=interface["ip"], port=interface.get("port", 1234), **client_kwargs)
     backend_handler = FPosBAPIGantryBackend(client)
     try:
         client.send_command("ENABLE")
@@ -137,17 +129,11 @@ def _build_fposbapi_gantry(
             for axis_name, axis_config in axes_cfg.items()
         }
         concurrent_axis_map: AxisMap | None = (
-            {
-                axis_name: axes[axis_name]
-                for axis_name in concurrent_axis_names
-                if axis_name in axes
-            }
+            {axis_name: axes[axis_name] for axis_name in concurrent_axis_names if axis_name in axes}
             if concurrent_axis_names
             else None
         )
-        return GantryConstruction(
-            axes=axes, concurrent_axes=concurrent_axis_map, backend=backend_handler
-        )
+        return GantryConstruction(axes=axes, concurrent_axes=concurrent_axis_map, backend=backend_handler)
     except Exception:
         backend_handler.close()
         raise
