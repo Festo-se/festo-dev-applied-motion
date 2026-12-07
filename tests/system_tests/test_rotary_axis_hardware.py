@@ -12,8 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from applied_motion.backends.rotary_axis import RotaryAxis
-from applied_motion.configurator_adapter import build_gantry_from_config
+from applied_motion import Gantry, RotaryAxis
 
 _CONFIG_PATH = Path(__file__).parent.parent / "fixtures" / "rotary-hardware-config.json"
 _MODBUS_PORT = 502
@@ -43,9 +42,9 @@ def test_rotary_hardware_config_connects_and_homes_if_needed():
     if not _is_reachable(ip):
         pytest.skip(f"Rotary hardware axis not reachable at {ip}:{_MODBUS_PORT}")
 
-    construction = build_gantry_from_config(config)
+    gantry = Gantry(config=config, name="gantry_1", run_referencing=False)
     try:
-        axis = construction.axes["R"]
+        axis = gantry.axes["R"]
         assert isinstance(axis, RotaryAxis)
         assert axis.position_unit == "degrees"
         assert axis.velocity_unit == "degrees/s"
@@ -60,4 +59,4 @@ def test_rotary_hardware_config_connects_and_homes_if_needed():
         position = axis.get_current_axis_position()
         assert axis.min_position <= position <= axis.max_position
     finally:
-        construction.close()
+        gantry.close()

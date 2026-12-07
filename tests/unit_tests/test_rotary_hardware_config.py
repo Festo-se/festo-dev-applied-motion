@@ -5,7 +5,7 @@ from math import inf
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from applied_motion.configurator_adapter import build_gantry_from_config
+from applied_motion import Gantry
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "rotary-hardware-config.json"
 
@@ -20,12 +20,12 @@ def test_rotary_hardware_fixture_is_valid_configurator_gantry(monkeypatch):
 
     monkeypatch.setattr("applied_motion.gantry_factory.RotaryAxis", create_rotary_axis)
 
-    construction = build_gantry_from_config(_FIXTURE)
+    gantry = Gantry(config=_FIXTURE, name="gantry_1", run_referencing=False)
     try:
-        assert list(construction.axes) == ["R"]
-        assert construction.axes["R"] is rotary_axis
+        assert list(gantry.axes) == ["R"]
+        assert gantry.axes["R"] is rotary_axis
     finally:
-        construction.close()
+        gantry.close()
 
     assert axis_calls == [
         {
