@@ -2,6 +2,13 @@
 
 Copy-paste oriented examples for direct-drive setups using `EdconAxis` and `Gantry`.
 
+!!! warning "Live motion"
+    Construction opens Modbus connections, configures drives, and enables the
+    power stage; examples can also home drives and move real axes. Treat all
+    addresses and motion values as illustrative, not commissioned settings.
+    Verify commissioning, limits, target positions, and machine-clearance
+    requirements before connecting or operating hardware.
+
 ---
 
 ## 1. Build from configuration
@@ -47,8 +54,7 @@ Config example:
 ## 2. Construct manually (without config)
 
 ```python title="connect_manual.py" linenums="1"
-from applied_motion.backends.edcon_axis import EdconAxis
-from applied_motion.applied_motion import Gantry
+from applied_motion import EdconAxis, Gantry
 
 x = EdconAxis(name="X", ip="192.168.0.100")
 y = EdconAxis(name="Y", ip="192.168.0.101")
@@ -144,20 +150,46 @@ with Gantry(config=Path("modbus-gantry-config.json"), name="gantry_1") as gantry
 
 ---
 
-## 7. Error handling
+## 7. Observe automatic software-limit clipping
 
-```python title="error_handling.py" linenums="1"
-from collections import deque
+`EdconAxis.move()` clamps an out-of-range absolute target to the axis's
+effective software bounds before sending the motion command. This example
+requests a position just beyond the upper bound and reads the resulting
+position. The request is intentionally out of range; the axis may move to its
+upper software boundary.
+
+!!! danger "Opt-in live boundary motion"
+    This is not a harmless validation check or a dry run. Constructing the
+    gantry connects to and enables the drives; the requested move can travel to
+    the upper software boundary. Run only on commissioned equipment after
+    verifying the axis limits, clearance, and an appropriate velocity, and
+    with explicit per-run approval. `run_referencing=False` disables automatic
+    referencing only; it does not prevent the connection or drive enablement.
+
+```python title="clip_to_limit.py" linenums="1"
 from pathlib import Path
 
 from applied_motion import Gantry
-from applied_motion.applied_motion import MovementError
 
-with Gantry(config=Path("modbus-gantry-config.json"), name="gantry_1") as gantry:
-    try:
-        gantry.move_to(deque([
-            {"X": {"position": 999999.0, "velocity": 5.0}},
-        ]))
-    except MovementError as exc:
-        print(f"Movement failed: {exc}")
+config_path = Path("modbus-gantry-config.json")
+axis_name = "X"  # Replace with an axis in the commissioned configuration.
+
+with Gantry(config=config_path, name="gantry_1", run_referencing=False) as gantry:
+    axis = gantry.axes[axis_name]
+    print(f"Effective limits: {axis.min_position} to {axis.max_position} mm")
+
+    margin_mm = float(input("Enter a positive request margin in mm: "))
+    velocity_mm_s = float(input("Enter the commissioned move velocity in mm/s: "))
+    if margin_mm <= 0 or velocity_mm_s <= 0:
+        raise ValueError("Margin and velocity must be positive")
+
+    requested_mm = axis.max_position + margin_mm
+    print(f"Requesting {requested_mm} mm; effective upper bound is {axis.max_position} mm")
+    if input("Type CLIP AXIS to issue this live move: ") == "CLIP AXIS":
+        succeeded = axis.move(position=requested_mm, velocity=velocity_mm_s)
+        actual_mm = axis.get_current_axis_position()
+        print(f"Move task succeeded: {succeeded}")
+        print(f"Position after move: {actual_mm} mm (upper bound: {axis.max_position} mm)")
+    else:
+        print("Move cancelled")
 ```

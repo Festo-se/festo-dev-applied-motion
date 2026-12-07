@@ -9,6 +9,14 @@
 
 Use this page for the quickest path to a running configuration, then jump into the backend-specific guide.
 
+!!! warning "Live controller I/O and motion"
+    Constructing a configured gantry connects to its controller. Edcon
+    construction opens Modbus connections, configures drives, and enables the
+    power stage; FPosBAPI construction connects and sends `ENABLE`. The
+    addresses, axis indexes, and motion values below are illustrative, not
+    commissioned settings. Confirm the deployed controller configuration and
+    commissioning prerequisites before connecting or operating hardware.
+
 ---
 
 ## Hardware requirements (FPosBAPI)
@@ -73,7 +81,7 @@ For direct-drive setups, configure each axis with `name` and `ip`, and set backe
 
 > **Critical prerequisite (Edcon / Modbus):**
 > Each physical axis must be commissioned in **Festo Automation Suite** first (network settings, drive readiness, and motion commissioning).
-> If axes are not commissioned in Festo Automation Suite, Python commands can connect but motion calls are likely to fail or behave unpredictably.
+> Network reachability alone does not establish that a drive is commissioned or ready for the intended application.
 
 ```json title="my-modbus-gantry-config.json"
 {
@@ -144,7 +152,7 @@ A minimal three-axis FPosBAPI config looks like this:
 }
 ```
 
-Replace `192.168.10.25` with the actual IP address of your CECC-X PLC.  The `index` values must match the axis numbering configured in the CoDeSys program (1 = X, 2 = Y, 3 = Z by default).
+Replace the illustrative address with the commissioned CECC-X PLC address. The `index` values must match the axis numbering configured in the deployed CoDeSys program; the example values do not define a universal axis-to-index mapping.
 
 ---
 
@@ -244,7 +252,7 @@ How to identify `ip` values:
 
 > **Commissioning reminder (must-do):**
 > Edcon axis communication assumes drives were fully commissioned in **Festo Automation Suite**.
-> If not commissioned, expect at worst damage components and at best failed homing/moves even if network ping succeeds.
+> Confirm the drive commissioning and configured endpoint before connecting; a successful network ping is not a commissioning check.
 
 ### 4) Optional motion ordering and `concurrent_axes`
 
@@ -268,7 +276,7 @@ Use this process to fill values safely:
 1. Pick backend (`"modbus"` direct-drive or `"fposbapi"` CECC-X PLC).
 2. Create axis inventory table from real hardware:
      - logical name (`X`, `Y`, `Z`...)
-     - device IP (Modbus) or PLC axis index (FPosBAPI)
+    - commissioned device IP (Modbus) or the axis index from the deployed PLC program (FPosBAPI)
 3. Enter `axes` from that table.
 4. Add `axis_order` only when a preferred per-axis homing sequence is needed.
 5. Add `concurrent_axes` only for axis pairs validated as safe to run together.

@@ -152,6 +152,13 @@ class TestSingleMove:
         result = g._single_move({"X": dict(_PARAMS)})
         assert result == 0
 
+    def test_false_axis_result_returns_nonzero_result(self):
+        axis = _make_stub_axis("X")
+        axis.move.return_value = False
+        g = Gantry(axes={"X": axis})
+
+        assert g._single_move({"X": dict(_PARAMS)}) == 1
+
     def test_delegates_kinematic_params_to_axis_move(self):
         """Kinematic parameters must be passed as keyword arguments to
         axis.move() so the axis receives the exact position and velocity
@@ -168,7 +175,7 @@ class TestSingleMove:
         g._single_move({"X": dict(_PARAMS)}, timeout=5)
         axis.move.assert_called_once_with(**_PARAMS, timeout=5)
 
-    def test_axis_exception_raises_axis_not_found_error(self):
+    def test_axis_exception_raises_movement_error(self):
         """Any exception from axis.move() must be re-raised as
         MovementError so the caller has a uniform error type to
         catch, regardless of the underlying drive error.

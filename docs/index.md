@@ -37,6 +37,12 @@ uv pip install -e .
 - Position units are **millimetres (mm)** throughout the public API.
 - `Gantry(config=source, name=...)` is the canonical config-backed constructor; its shared runtime is established internally as `gantry.registry`.
 - `Gantry(axes=...)` remains available for manually constructed axes.
+- Config-backed construction performs backend I/O: Edcon construction opens Modbus connections, configures drives, and enables the power stage; FPosBAPI construction connects and sends `ENABLE`. `is_ready_for_motion()` reports axis state and is not a safety interlock.
+
+> [!WARNING]
+> The guides and examples can connect to controllers, enable drives, home axes,
+> or command motion. Treat listed addresses and motion values as illustrative;
+> verify commissioning and machine-specific limits before use.
 
 ## Festo resources
 

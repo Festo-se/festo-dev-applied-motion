@@ -133,6 +133,135 @@ def test_strict_dispatch_rejects_gantry_schema_mismatch_before_building():
     assert built == []
 
 
+@pytest.mark.parametrize(
+    ("backend", "axes", "interface"),
+    [
+        (
+            "modbus",
+            {"X": {"ip": "192.168.0.193", "run_referencing": False}},
+            None,
+        ),
+        (
+            "fposbapi",
+            {"X": {"index": 1}},
+            {"ip": "192.168.10.25", "port": 1234},
+        ),
+    ],
+    ids=["modbus-axis", "fposbapi-axis"],
+)
+def test_strict_gantry_schema_accepts_supported_backend_axis_shapes(backend, axes, interface):
+    built = []
+    component = {
+        "component_type": "gantry",
+        "component_class": "gantry",
+        "component_spec_version": "3.0",
+        "backend": backend,
+        "axes": axes,
+    }
+    if interface is not None:
+        component["interface"] = interface
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+        cleanup=None,
+    )
+
+    result = Configurator.bootstrap(
+        {"spec_version": "4.0", "components": {"gantry_1": component}},
+        "gantry_1",
+        Registry([registration]),
+        validation_mode=STRICT,
+    )
+
+    assert result.components == ("gantry_1",)
+    assert built == ["gantry_1"]
+    result.close()
+
+
+@pytest.mark.parametrize(
+    ("backend", "axes", "interface", "expected_path"),
+    [
+        (
+            "modbus",
+            {"X": {"ip": 192}},
+            None,
+            "components.gantry_1.axes.X.ip",
+        ),
+        (
+            "fposbapi",
+            {"X": {"index": "1"}},
+            {"ip": "192.168.10.25"},
+            "components.gantry_1.axes.X.index",
+        ),
+        (
+            "fposbapi",
+            {"X": {"index": 1}},
+            {"ip": "192.168.10.25", "port": "1234"},
+            "components.gantry_1.interface.port",
+        ),
+    ],
+)
+def test_strict_gantry_schema_rejects_malformed_nested_backend_fields_before_building(
+    backend, axes, interface, expected_path
+):
+    built = []
+    component = {
+        "component_type": "gantry",
+        "component_class": "gantry",
+        "component_spec_version": "3.0",
+        "backend": backend,
+        "axes": axes,
+    }
+    if interface is not None:
+        component["interface"] = interface
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+        cleanup=None,
+    )
+
+    with pytest.raises(ValidationError) as error:
+        Configurator.bootstrap(
+            {"spec_version": "4.0", "components": {"gantry_1": component}},
+            "gantry_1",
+            Registry([registration]),
+            validation_mode=STRICT,
+        )
+
+    assert error.value.code == "SCHEMA_VALIDATION_FAILED"
+    assert error.value.path == expected_path
+    assert built == []
+
+
+def test_strict_gantry_schema_leaves_axis_name_references_to_provider_validator():
+    built = []
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+        cleanup=None,
+    )
+    component = {
+        "component_type": "gantry",
+        "component_class": "gantry",
+        "component_spec_version": "3.0",
+        "backend": "modbus",
+        "axes": {"X": {"ip": "192.168.0.193"}},
+        "axis_order": ["missing_axis"],
+    }
+
+    with pytest.raises(ValidationError) as error:
+        Configurator.bootstrap(
+            {"spec_version": "4.0", "components": {"gantry_1": component}},
+            "gantry_1",
+            Registry([registration]),
+            validation_mode=STRICT,
+        )
+
+    assert error.value.code == "VALIDATOR_FAILED"
+    assert "unknown axes" in str(error.value.cause)
+    assert built == []
+
+
 def test_compat_dispatch_does_not_apply_provider_schema():
     built = []
     registration = replace(

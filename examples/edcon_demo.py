@@ -3,18 +3,25 @@
 
 """Direct, configuration-driven demo for the Modbus/festo-edcon backend.
 
-Edit the constants below for the bench. No command-line arguments are used.
-The configurator-owned consolidated config contains the Modbus component ``gantry_2``.
-Verify its illustrative addresses against the target bench before running. The config's
-``axes`` mapping defines every axis. ``MOVEMENTS`` below defines move order.
+COMMISSIONING AND TESTING ONLY: construction opens Modbus connections,
+configures drives, and enables the power stage, even when the action constants
+are left at their defaults. Edit the constants only for a commissioned bench.
+The Configurator-owned consolidated configuration for the selected logical
+system contains the Modbus component ``gantry_2``; its addresses are
+illustrative, not universal defaults.
+The config's ``axes`` mapping defines every axis. ``MOVEMENTS`` defines order.
+
+Run only after commissioning and safety checks::
+
+    python examples/edcon_demo.py
 """
 
 import json
 import logging
 from collections import deque
 
-from configurator import load_consolidated_config
 from applied_motion import Gantry
+from configurator import load_consolidated_config
 
 
 GANTRY_NAME = "gantry_2"

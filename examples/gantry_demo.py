@@ -1,36 +1,33 @@
 # SPDX-FileCopyrightText: 2026 Festo SE & Co. KG
 # SPDX-License-Identifier: MIT
 
-"""Manual hardware demo for the Modbus (festo-edcon) gantry backend.
+"""Bounded hardware demo for the Modbus gantry backend.
 
-This is a standalone example script — not part of the importable library.
-It connects to real Festo CMMT drives at hardcoded IP addresses, issues a
-sequence of moves, and exercises fault handling.  Adjust the IP addresses to
-match your bench before running::
+This standalone script is not part of the importable library. It connects to
+real Festo CMMT drives at the illustrative IP addresses below. Construction
+opens Modbus connections, configures drives, and enables the power stage.
+Replace the addresses and positions with commissioned values and verify the
+machine is clear before running::
 
     python examples/gantry_demo.py
 
-.. warning::
-    This script commands real motion.  Ensure the axes are clear and it is
-    safe to move before running.
+The script issues one finite four-axis move batch and then reads status; it
+does not loop continuously.
 
 The ``axes`` mapping defines the gantry inventory. The ``moves`` deque below
 sets the requested move order; construction order is not motion order.
 """
 
 import logging
-import time
 
 from collections import deque
-
-from applied_motion.backends.edcon_axis import EdconAxis
-from applied_motion.applied_motion import Gantry
+from applied_motion import EdconAxis, Gantry
 
 logger = logging.getLogger(__name__)
 
 
 def main() -> None:
-    """Run the interactive festo-edcon gantry demo."""
+    """Run one bounded festo-edcon demo batch on configured hardware."""
     logging.basicConfig(
         level=logging.DEBUG,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -41,7 +38,6 @@ def main() -> None:
         "ZG": EdconAxis(name="ZG", ip="192.168.0.102", run_referencing=True),
         "ZP": EdconAxis(name="ZP", ip="192.168.0.103", run_referencing=True),
     }
-    x_axis = axes["X"]
 
     try:
         with Gantry(axes=axes) as gantry:
@@ -80,38 +76,18 @@ def main() -> None:
 
             gantry.move_to(moves)
 
-            params = {"position": 20, "velocity": 50}
-            move_result = x_axis.move(params["position"], params["velocity"])
-            logger.info("Move result: %s", move_result)
-
-            params["position"] = 10
-            move_result = x_axis.move(params["position"], params["velocity"])
-
-            time.sleep(0.5)
-            if x_axis.fault_present():
-                logger.warning("Fault present!")
-            logger.info(x_axis.fault_string())
-
-            while True:
-                params = {"position": 20, "velocity": 10}
-                move_result = x_axis.move(**params)
-                logger.info("Move result: %s", move_result)
-                logger.debug("xist_a=%s", x_axis.telegram.xist_a)
-
-                params["position"] = 10
-                move_result = x_axis.move(**params)
-                logger.debug("xist_a=%s", x_axis.telegram.xist_a)
+            for axis_name, axis in axes.items():
+                if axis.fault_present():
+                    logger.warning("Fault present on %s", axis_name)
+                logger.info("%s: %s", axis_name, axis.fault_string())
 
     except KeyboardInterrupt:
-        logger.info("Exiting...")
-        try:
-            logger.debug("xist_a=%s", x_axis.telegram.xist_a)
-            x_axis.stop_motion_task()
-        except Exception as e:
-            logger.debug("xist_a=%s", x_axis.telegram.xist_a)
-            logger.error("Error stopping motion task: %s", e)
-        logger.info("Current position: %s", x_axis.position_info_string())
-        logger.debug("xist_a=%s", x_axis.telegram.xist_a)
+        logger.info("Stopping axis motion after interruption")
+        for axis_name, axis in axes.items():
+            try:
+                axis.stop_motion_task()
+            except Exception as exc:
+                logger.error("Error stopping motion task for %s: %s", axis_name, exc)
     finally:
         for axis in axes.values():
             axis.close()

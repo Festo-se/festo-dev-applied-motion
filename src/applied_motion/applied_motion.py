@@ -363,10 +363,11 @@ class Gantry:
                 [`Axis.move`][applied_motion.backends.axis_protocol.Axis.move].
 
         Returns:
-            ``0`` on success, ``1`` on failure.
+            ``0`` on success, ``1`` when the axis reports an unsuccessful result.
 
         Raises:
             AxisNotFoundError: If the axis name is not found in ``axes``.
+            MovementError: If the axis raises an exception.
         """
         ((axis_name, kinematic_params),) = movement.items()
 
