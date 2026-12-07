@@ -62,8 +62,9 @@ def _build_modbus_gantry(
     """Build a Modbus gantry through the configurator runtime.
 
     Args:
-        config: Parsed config mapping or JSON file path.
-        name: Component name to load.
+        axes_cfg: Mapping of axis names to Modbus axis configuration mappings.
+        axis_order: Preferred order for homing the configured axes.
+        concurrent_axis_names: Optional names of axes allowed to move concurrently.
 
     Returns:
         Gantry construction bundle for Modbus backend.
@@ -109,8 +110,9 @@ def _build_fposbapi_gantry(
     """Build an FPosBAPI gantry through the configurator runtime.
 
     Args:
-        config: Parsed config mapping or JSON file path.
-        name: Component name to load.
+        interface: FPosBAPI connection configuration, including its IP address.
+        axes_cfg: Mapping of axis names to FPosBAPI axis configuration mappings.
+        concurrent_axis_names: Optional names of axes allowed to move concurrently.
 
     Returns:
         Gantry construction bundle for FPosBAPI backend.
