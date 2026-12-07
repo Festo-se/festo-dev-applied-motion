@@ -25,6 +25,7 @@ def _prepare_drive(mocker, *, pnu_values=None, current_position=0, referencing_e
     values = _DEFAULT_PNUS.copy()
     if pnu_values is not None:
         values.update(pnu_values)
+    values.setdefault(2939, current_position)
 
     com = MagicMock()
     com.read_pnu.side_effect = lambda pnu: values.get(pnu)
@@ -67,8 +68,43 @@ def test_rotary_degrees_and_degrees_per_second_convert_through_revolutions(mocke
 
     assert axis._valid_position(360, axis.input_pos_unit) == pytest.approx(1_000_000)
     assert axis._valid_position(250_000, axis.input_pos_unit, invert=True) == pytest.approx(90)
-    assert axis._valid_velocity(90, axis.input_vel_unit) == pytest.approx(250)
-    assert axis._valid_velocity(250, axis.input_vel_unit, invert=True) == pytest.approx(90)
+    assert axis._valid_velocity(90, axis.input_vel_unit) == pytest.approx(15_000)
+    assert axis._valid_velocity(15_000, axis.input_vel_unit, invert=True) == pytest.approx(90)
+
+
+def test_rotary_move_uses_dynamic_position_and_velocity_factors(mocker):
+    axis, _, _, _, position_task, _ = _create_axis(
+        mocker,
+        pnu_values={11724: -5, 11725: -2},
+    )
+
+    axis.move(position=90, velocity=90)
+
+    position_task.assert_called_once_with(25_000, 1_500, absolute=True, nonblocking=False)
+
+
+def test_relative_move_uses_task_units_for_high_resolution_position_readback(mocker):
+    axis, _, _, _, position_task, _ = _create_axis(
+        mocker,
+        pnu_values={2939: 500_974_449},
+        current_position=500_974_449,
+    )
+
+    axis.move(position=90, velocity=90, position_type="relative")
+
+    position_task.assert_called_once_with(250_000, 15_000, absolute=False, nonblocking=False)
+
+
+def test_rotary_current_position_uses_user_position_pnu_and_preserves_limits(mocker):
+    axis, *_ = _create_axis(
+        mocker,
+        pnu_values={2939: 615_611_137, 834: -970_000, 835: 30_000},
+        current_position=615_611_137,
+    )
+
+    assert axis.min_position == pytest.approx(-349.2)
+    assert axis.max_position == pytest.approx(10.8)
+    assert axis.get_current_axis_position() == pytest.approx(221.62000932)
 
 
 def test_edcon_and_linear_axes_preserve_millimetre_scaling(mocker):
@@ -83,17 +119,27 @@ def test_edcon_and_linear_axes_preserve_millimetre_scaling(mocker):
 
 
 def test_modulo_disabled_axis_preserves_signed_unwrapped_targets(mocker):
-    axis, _, _, _, position_task, _ = _create_axis(mocker)
+    axis, _, _, _, position_task, _ = _create_axis(
+        mocker,
+        pnu_values={834: -2_000_000, 835: 2_000_000},
+    )
 
     axis.move(position=-450, velocity=90)
 
-    position_task.assert_called_once_with(-1_250_000, 250, absolute=True, nonblocking=False)
+    position_task.assert_called_once_with(-1_250_000, 15_000, absolute=True, nonblocking=False)
 
 
 def test_modulo_enabled_axis_uses_commissioned_boundary_without_linear_inset(mocker):
     axis, _, _, _, position_task, _ = _create_axis(
         mocker,
-        pnu_values={12113: 1, 12118: 1},
+        pnu_values={
+            832: 0,
+            833: 1_000_000,
+            834: -2_000_000,
+            835: 2_000_000,
+            12113: 1,
+            12118: 1,
+        },
     )
 
     assert axis.min_position == pytest.approx(0)
@@ -102,19 +148,27 @@ def test_modulo_enabled_axis_uses_commissioned_boundary_without_linear_inset(moc
 
     axis.move(position=400, velocity=90)
 
-    position_task.assert_called_once_with(1_000_000, 250, absolute=True, nonblocking=False)
+    position_task.assert_called_once_with(1_000_000, 15_000, absolute=True, nonblocking=False)
 
 
 def test_modulo_enabled_relative_move_is_clamped_at_verified_upper_boundary(mocker):
     axis, _, _, _, position_task, _ = _create_axis(
         mocker,
-        pnu_values={12113: 1, 12118: 1},
-        current_position=972_222,
+        pnu_values={
+            832: 0,
+            833: 1_000_000,
+            834: -2_000_000,
+            835: 2_000_000,
+            2939: 975_000_000,
+            12113: 1,
+            12118: 1,
+        },
+        current_position=975_000_000,
     )
 
     axis.move(position=20, velocity=90, position_type="relative")
 
-    position_task.assert_called_once_with(27_778, 250, absolute=False, nonblocking=False)
+    position_task.assert_called_once_with(25_000, 15_000, absolute=False, nonblocking=False)
 
 
 @pytest.mark.parametrize(
@@ -158,7 +212,7 @@ def test_equal_limits_allow_only_a_current_position_noop(mocker):
         {12113: 1, 12118: 0},
         {12113: 0, 12118: 1},
         {12113: 2, 12118: 2},
-        {12113: 0, 12118: 0, 832: 1_000_000, 833: 0},
+        {12113: 1, 12118: 1, 832: 1_000_000, 833: 0},
         {12113: 0, 12118: None},
         {12113: 0, 12118: 0, 832: None},
     ],

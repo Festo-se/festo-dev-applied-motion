@@ -6,7 +6,7 @@ It supports two production backends:
 
 | Backend | Best for | Transport |
 |---|---|---|
-| **Modbus / festo-edcon** (`EdconAxis`) | Direct per-drive control (CMMT/CMMT-ST) | Modbus TCP per axis |
+| **Modbus / festo-edcon** (`LinearAxis`, `RotaryAxis`) | Direct per-drive control (CMMT/CMMT-ST) | Modbus TCP per axis |
 | **FPosBAPI** (`FPosBAxis`) | CECC-X PLC controlled multi-axis gantries | Single shared TCP socket |
 
 ## Install
@@ -28,13 +28,15 @@ uv pip install -e .
 - [Getting Started](getting-started/index.md)
 - [FPosBAPI User Guide](user-guide/fposbapi.md)
 - [festo-edcon User Guide](user-guide/edcon.md)
+- [RotaryAxis User Guide](user-guide/rotary-axis.md)
 - [FPosBAPI Examples](examples/fposbapi.md)
 - [festo-edcon Examples](examples/edcon.md)
+- [RotaryAxis Examples](examples/rotary-axis.md)
 - API reference pages (auto-generated during docs build; available in left navigation)
 
 ## Notes
 
-- Position units are **millimetres (mm)** throughout the public API.
+- Linear-axis positions and velocities use **mm** and **mm/s**; rotary-axis values use **degrees** and **degrees/s**.
 - `Gantry(config=source, name=...)` is the canonical config-backed constructor; its shared runtime is established internally as `gantry.registry`.
 - `Gantry(axes=...)` remains available for manually constructed axes.
 

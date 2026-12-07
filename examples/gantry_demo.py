@@ -23,7 +23,7 @@ import time
 
 from collections import deque
 
-from applied_motion.backends.edcon_axis import EdconAxis
+from applied_motion.backends.linear_axis import LinearAxis
 from applied_motion.applied_motion import Gantry
 
 logger = logging.getLogger(__name__)
@@ -36,10 +36,10 @@ def main() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     axes = {
-        "X": EdconAxis(name="X", ip="192.168.0.100"),
-        "Y": EdconAxis(name="Y", ip="192.168.0.101"),
-        "ZG": EdconAxis(name="ZG", ip="192.168.0.102", run_referencing=True),
-        "ZP": EdconAxis(name="ZP", ip="192.168.0.103", run_referencing=True),
+        "X": LinearAxis(name="X", ip="192.168.0.100"),
+        "Y": LinearAxis(name="Y", ip="192.168.0.101"),
+        "ZG": LinearAxis(name="ZG", ip="192.168.0.102", run_referencing=True),
+        "ZP": LinearAxis(name="ZP", ip="192.168.0.103", run_referencing=True),
     }
     x_axis = axes["X"]
 

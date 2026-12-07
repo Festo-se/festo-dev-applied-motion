@@ -7,10 +7,11 @@ from .edcon_axis import EdconAxis
 
 
 class LinearAxis(EdconAxis):
-    """EDCON axis whose public position and velocity units are mm and mm/s.
+    """Recommended explicit EDCON axis for linear motion in mm and mm/s.
 
-    This named subclass makes linear Modbus axes explicit while preserving the
-    behavior of direct ``EdconAxis`` construction.
+    Use this class for new linear Modbus axes. It preserves the behavior of
+    direct ``EdconAxis`` construction while making the coordinate type explicit;
+    ``EdconAxis`` remains available for existing code.
     """
 
     _coordinate_kind = "linear"

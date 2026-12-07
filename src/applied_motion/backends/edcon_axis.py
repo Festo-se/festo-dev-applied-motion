@@ -3,10 +3,13 @@
 
 """Modbus TCP axis backend — direct per-drive edcon/CMMT connection.
 
-[`EdconAxis`][applied_motion.backends.edcon_axis.EdconAxis] is the original Festo gantry axis implementation.  It
-connects directly to an individual CMMT servo/stepper drive via
-Modbus TCP using the ``festo-edcon`` library, and exposes a millimetre-based
-public API that satisfies
+[`EdconAxis`][applied_motion.backends.edcon_axis.EdconAxis] is the original Festo gantry axis implementation. It
+connects directly to an individual CMMT servo/stepper drive via Modbus TCP
+using the ``festo-edcon`` library. For new applications, use the explicit
+[`LinearAxis`][applied_motion.backends.linear_axis.LinearAxis] class for linear
+axes or [`RotaryAxis`][applied_motion.backends.rotary_axis.RotaryAxis] for
+rotary axes. `EdconAxis` remains available for existing code and exposes the
+linear millimetre-based API that satisfies
 [`Axis`][applied_motion.backends.axis_protocol.Axis].
 
 This backend is appropriate when each drive is individually addressable on the
@@ -44,11 +47,13 @@ logger = logging.getLogger(__name__)
 
 # TODO: Process Data communnication failed error on exiting a running program where drive is connected
 class EdconAxis(MotionHandler):
-    """Modbus TCP axis: direct festo-edcon ``MotionHandler`` connection to one drive.
+    """Legacy Modbus TCP axis: direct festo-edcon ``MotionHandler`` connection.
 
-    Wraps low-level Modbus communication and position/velocity unit conversion
-    behind a linear millimetre-based API. Subclasses can supply alternate
-    coordinate conversions while reusing the connection and motion lifecycle.
+    This original implementation wraps low-level Modbus communication and
+    position/velocity conversion behind a linear millimetre-based API. Prefer
+    [`LinearAxis`][applied_motion.backends.linear_axis.LinearAxis] for new
+    linear-axis code, or [`RotaryAxis`][applied_motion.backends.rotary_axis.RotaryAxis]
+    for rotary axes. Both reuse this class's connection and motion lifecycle.
 
     Attributes:
         name: Human-readable label for this axis (e.g. ``"X"``).
@@ -140,8 +145,8 @@ class EdconAxis(MotionHandler):
                 raise ValueError("Configured position limits cannot be NaN")
 
             drive_min, drive_max = self._get_drive_position_bounds()
-            effective_min = max(min_position, self._valid_position(drive_min, self.input_pos_unit, invert=True))
-            effective_max = min(max_position, self._valid_position(drive_max, self.input_pos_unit, invert=True))
+            effective_min = max(min_position, self._drive_position_bound_to_axis_unit(drive_min))
+            effective_max = min(max_position, self._drive_position_bound_to_axis_unit(drive_max))
             if effective_min > effective_max:
                 raise ValueError("Configured and EDCON drive position limits do not overlap")
             if effective_min != effective_max:
@@ -196,6 +201,14 @@ class EdconAxis(MotionHandler):
     def _read_integer_pnu(self, pnu: int) -> int:
         """Read an integer PNU value."""
         return int(self.com.read_pnu(pnu))
+
+    def _read_current_position_drive_units(self) -> int:
+        """Read the current position in the units expected by position tasks."""
+        return int(super().current_position())
+
+    def _drive_position_bound_to_axis_unit(self, position: int | float) -> float:
+        """Convert a PNU position bound from drive units to the public axis unit."""
+        return self._valid_position(position, self.input_pos_unit, invert=True)
 
     def close(self) -> None:
         """Disable the power stage and release this axis's Modbus I/O.
@@ -299,13 +312,13 @@ class EdconAxis(MotionHandler):
         return self.referenced()
 
     def current_position(self):
-        """Transparent wrapper around ``MotionHandler.current_position``.
+        """Return raw position using this axis backend's position source.
 
         # TODO: is this necessary?
 
         Returns the raw position value in the drive's **internal unit system**
-        (drive units, whose scale is determined by PNU 11724 and varies by
-        firmware/configuration). Use
+        (drive units, whose scale depends on the axis coordinate type and drive
+        configuration). Use
         [`get_current_axis_position`][applied_motion.backends.edcon_axis.EdconAxis.get_current_axis_position] when you need the position in a
         consistent, human-readable axis unit.
         """
@@ -316,7 +329,7 @@ class EdconAxis(MotionHandler):
             self.name,
             self._position_unit_label,
         )
-        return super().current_position()
+        return self._read_current_position_drive_units()
 
     @property
     def max_speed(self) -> float:
@@ -333,19 +346,18 @@ class EdconAxis(MotionHandler):
     def get_current_axis_position(self) -> float:
         """Return the current axis position in the axis's native output unit.
 
-        Reads the raw drive-unit position from ``MotionHandler.current_position``,
-        then converts it to the axis's public unit via
+        Reads the raw position using the backend-specific position source, then
+        converts it to the axis's public unit via
         ``_valid_position(..., invert=True)``.
-        The drive's own PNU-reported position-unit scale is used for the
-        conversion, so the result is always consistent regardless of how the
-        drive was configured.
+        The axis-specific drive-position scale is used for the conversion, so
+        the result is consistent with the public unit regardless of drive
+        configuration.
 
-        Internal methods (`_check_overshoot`, unit converters) continue to
-        use ``super().current_position()`` directly so their drive-unit arithmetic
-        is unaffected.
+        Movement and clamping paths use the same backend-specific raw-position
+        accessor so current and target values remain in one coordinate frame.
         """
         input_unit = getattr(self, "input_pos_unit", self._default_input_pos_unit)
-        return self._valid_position(super().current_position(), input_unit, invert=True)
+        return self._valid_position(self._read_current_position_drive_units(), input_unit, invert=True)
 
     def _clamped_target(self, position, positioning_type):
         current = self.get_current_axis_position()
@@ -432,7 +444,7 @@ class EdconAxis(MotionHandler):
         )
         # Skip if already at target (absolute) or zero delta (relative).
         at_target = (
-            abs(validated_position - int(super().current_position())) == 0
+            abs(validated_position - self._read_current_position_drive_units()) == 0
             if positioning_type
             else abs(validated_position) == 0
         )
@@ -513,7 +525,7 @@ class EdconAxis(MotionHandler):
         if absolute:
             target = validated_position
         else:
-            current_pos = super().current_position()  # snapshot once; position may change under motion
+            current_pos = self._read_current_position_drive_units()  # Snapshot once during motion.
             target = current_pos + validated_position
 
         if configured_neg_limit <= target <= configured_pos_limit:

@@ -4,7 +4,7 @@
 
 | Backend | Hardware | Transport |
 |---|---|---|
-| **Modbus / festo-edcon** (`EdconAxis`) | CMMT / CMMT-ST drives | Modbus TCP per axis |
+| **Modbus / festo-edcon** (`LinearAxis`, `RotaryAxis`) | CMMT / CMMT-ST drives | Modbus TCP per axis |
 | **FPosBAPI** (`FPosBAxis`) | CECC-X PLC with CoDeSys FPosBAPI server | Shared TCP ASCII protocol |
 
 Use this page for the quickest path to a running configuration, then jump into the backend-specific guide.
@@ -107,7 +107,61 @@ with Gantry(config=Path("my-modbus-gantry-config.json"), name="gantry_1") as gan
     print(gantry.get_location())
 ```
 
-See [festo-edcon Examples](../examples/edcon.md) for more patterns.
+See [festo-edcon Examples](../examples/edcon.md) for linear-drive patterns.
+
+### RotaryAxis configuration
+
+For rotary drives, select `"type": "rotary"`. The public motion units are
+degrees and degrees/second. This complete config leaves referencing disabled
+at startup; call `gantry.home()` only after confirming homing is safe for the
+mechanism.
+
+```json title="my-rotary-gantry-config.json"
+{
+    "spec_version": "4.0",
+    "system_config": {"metadata": {}},
+    "component_config": {
+        "metadata": {},
+        "components": {
+            "gantry_1": {
+                "component_spec_version": "3.0",
+                "component_class": "gantry",
+                "backend": "modbus",
+                "axes": {
+                    "R": {
+                        "name": "R",
+                        "ip": "192.168.0.110",
+                        "type": "rotary",
+                        "run_referencing": false
+                    }
+                },
+                "axis_order": ["R"],
+                "concurrent_axes": null
+            }
+        }
+    }
+}
+```
+
+After replacing the example IP with your commissioned drive address, load the
+config and command a relative move in degrees:
+
+```python
+from collections import deque
+from pathlib import Path
+
+from applied_motion import Gantry
+
+with Gantry(config=Path("my-rotary-gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
+    gantry.move_to(deque([
+        {"R": {"position": 10.0, "velocity": 5.0, "position_type": "relative"}},
+    ]))
+    print(gantry.get_location())
+```
+
+See the [RotaryAxis guide](../user-guide/rotary-axis.md) and
+[examples](../examples/rotary-axis.md) for more details.
 
 ---
 
