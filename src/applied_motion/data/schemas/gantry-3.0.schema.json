@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:festo:applied-motion:gantry:3.0",
+  "title": "Applied Motion gantry component 3.0",
+  "type": "object",
+  "required": ["component_class", "component_spec_version", "axes"],
+  "properties": {
+    "component_class": {"const": "gantry"},
+    "component_spec_version": {"const": "3.0"},
+    "axes": {"type": "object"},
+    "backend": {"enum": ["modbus", "fposbapi"]},
+    "axis_order": {"type": "array", "items": {"type": "string"}},
+    "concurrent_axes": {
+      "oneOf": [
+        {"type": "array", "items": {"type": "string"}},
+        {"type": "null"}
+      ]
+    },
+    "interface": {"type": "object"}
+  },
+  "$defs": {
+    "modbusAxis": {
+      "type": "object",
+      "required": ["ip"],
+      "properties": {
+        "name": {"type": "string"},
+        "ip": {"type": "string"},
+        "run_referencing": {"type": "boolean"},
+        "min_position": {"type": "number"},
+        "max_position": {"type": "number"}
+      },
+      "additionalProperties": true
+    },
+    "fposbapiAxis": {
+      "type": "object",
+      "required": ["index"],
+      "properties": {
+        "name": {"type": "string"},
+        "index": {"type": "integer"}
+      },
+      "additionalProperties": true
+    },
+    "fposbapiInterface": {
+      "type": "object",
+      "required": ["ip"],
+      "properties": {
+        "ip": {"type": "string"},
+        "port": {"type": "integer"},
+        "timeout": {"type": ["number", "null"]}
+      },
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"backend": {"const": "fposbapi"}},
+        "required": ["backend"]
+      },
+      "then": {
+        "required": ["interface"],
+        "properties": {
+          "axes": {
+            "type": "object",
+            "additionalProperties": {"$ref": "#/$defs/fposbapiAxis"}
+          },
+          "interface": {"$ref": "#/$defs/fposbapiInterface"}
+        }
+      },
+      "else": {
+        "properties": {
+          "axes": {
+            "type": "object",
+            "additionalProperties": {"$ref": "#/$defs/modbusAxis"}
+          }
+        }
+      }
+    }
+  ],
+  "additionalProperties": true
+}

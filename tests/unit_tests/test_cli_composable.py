@@ -4,6 +4,7 @@ import argparse
 import logging
 from io import StringIO
 from pathlib import Path
+from unittest.mock import MagicMock, call
 
 import pytest
 from rich.console import Console
@@ -245,6 +246,33 @@ class TestNativeJogLadders:
         rendered_text = "".join(text for _, text in rendered_output[0])
         assert "Steps: X: 25 mm, R: 5 degrees" in rendered_text
 
+    def test_jog_command_defaults_to_cli_velocity(self):
+        parser = cli.build_standalone_motion_parser()
+
+        args = parser.parse_args(["--config", "gantry.json", "jog", "x", "+", "5"])
+
+        assert args.velocity == cli._DEFAULT_CLI_JOG_VELOCITY
+
+    def test_jog_inversion_flags_default_to_false(self):
+        parser = cli.build_standalone_motion_parser()
+
+        args = parser.parse_args(["--config", "gantry.json"])
+
+        assert args.invert_horizontal is False
+        assert args.invert_vertical is False
+        assert args.invert_depth is False
+
+    def test_jog_inversion_flags_parse_before_subcommand(self):
+        parser = cli.build_standalone_motion_parser()
+
+        args = parser.parse_args(
+            ["--config", "gantry.json", "--invert-horizontal", "--invert-depth", "jog-tui"]
+        )
+
+        assert args.invert_horizontal is True
+        assert args.invert_vertical is False
+        assert args.invert_depth is True
+
 
 class TestRegisterMotionCli:
     def test_nested_motion_cli_defaults_log_level_to_inherit(self):
@@ -256,6 +284,16 @@ class TestRegisterMotionCli:
         args = parent.parse_args(["motion", "--config", "gantry.json", "status"])
 
         assert args.log_level == "INHERIT"
+
+    def test_nested_motion_cli_parses_jog_inversion_flag(self):
+        parent = argparse.ArgumentParser(prog="system")
+        top = parent.add_subparsers(dest="domain")
+
+        cli.register_motion_cli(top)
+
+        args = parent.parse_args(["motion", "--config", "gantry.json", "--invert-vertical", "jog-tui"])
+
+        assert args.invert_vertical is True
 
     def test_can_mount_under_parent_parser(self):
         parent = argparse.ArgumentParser(prog="system")
@@ -297,8 +335,8 @@ class TestJogTuiSubcommand:
     def test_jog_tui_calls_run_jog_mode(self, monkeypatch):
         jog_mode_calls = []
 
-        def fake_jog_mode(session, gantry):
-            jog_mode_calls.append((session, gantry))
+        def fake_jog_mode(session, gantry, **kwargs):
+            jog_mode_calls.append(kwargs)
 
         monkeypatch.setattr(cli, "_run_jog_mode", fake_jog_mode)
 
@@ -306,28 +344,99 @@ class TestJogTuiSubcommand:
         monkeypatch.setattr(cli, "_connect_gantry", lambda *_: fake_gantry)
 
         parser = cli.build_standalone_motion_parser()
-        args = parser.parse_args(["--config", "gantry.json", "jog-tui"])
+        args = parser.parse_args(
+            ["--config", "gantry.json", "--invert-horizontal", "--invert-depth", "jog-tui"]
+        )
         cli.dispatch_motion_command(args)
 
-        assert len(jog_mode_calls) == 1
+        assert jog_mode_calls == [
+            {"invert_horizontal": True, "invert_vertical": False, "invert_depth": True}
+        ]
+
+    @pytest.mark.parametrize(
+        ("key", "axis_names", "inversions", "expected_axis", "expected_direction"),
+        [
+            ("left", ("X",), {}, "X", "-"),
+            ("right", ("X",), {}, "X", "+"),
+            ("left", ("X",), {"invert_horizontal": True}, "X", "+"),
+            ("right", ("X",), {"invert_horizontal": True}, "X", "-"),
+            ("up", ("X", "Y"), {}, "Y", "+"),
+            ("down", ("X", "Y"), {}, "Y", "-"),
+            ("up", ("X", "Y"), {"invert_vertical": True}, "Y", "-"),
+            ("down", ("X", "Y"), {"invert_vertical": True}, "Y", "+"),
+            ("pageup", ("X", "Y", "Z"), {}, "Z", "+"),
+            ("pagedown", ("X", "Y", "Z"), {}, "Z", "-"),
+            ("pageup", ("X", "Y", "Z"), {"invert_depth": True}, "Z", "-"),
+            ("pagedown", ("X", "Y", "Z"), {"invert_depth": True}, "Z", "+"),
+        ],
+    )
+    def test_jog_mode_applies_configured_key_directions(
+        self, monkeypatch, key, axis_names, inversions, expected_axis, expected_direction
+    ):
+        class FakeKeyBindings:
+            def __init__(self):
+                self.handlers = {}
+
+            def add(self, *keys):
+                def register(handler):
+                    for key in keys:
+                        self.handlers[key] = handler
+                    return handler
+
+                return register
+
+        class FakeApplication:
+            def __init__(self, *, key_bindings, **kwargs):
+                self.key_bindings = key_bindings
+
+            def invalidate(self):
+                pass
+
+            def run(self):
+                self.key_bindings.handlers[key](None)
+
+        class ImmediateThread:
+            def __init__(self, *, target, daemon):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        monkeypatch.setattr(cli, "KeyBindings", FakeKeyBindings)
+        monkeypatch.setattr(cli, "Application", FakeApplication)
+        monkeypatch.setattr(cli.threading, "Thread", ImmediateThread)
+        monkeypatch.setattr(cli.console, "print", lambda *args, **kwargs: None)
+
+        session = MagicMock()
+        gantry = MagicMock()
+        gantry.axes = {axis_name: MagicMock() for axis_name in axis_names}
+        gantry.get_location.return_value = {axis_name: 0.0 for axis_name in axis_names}
+
+        cli._run_jog_mode(session, gantry, **inversions)
+
+        session.jog.assert_called_once_with(
+            expected_axis,
+            expected_direction,
+            1.0,
+            velocity=cli._DEFAULT_CLI_JOG_VELOCITY,
+        )
 
 
 class TestDispatchMotionCommand:
-    def test_connect_gantry_uses_canonical_configurator_adapter(self, monkeypatch):
-        construction = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
-        construction.axes = {"X": object()}
-        construction.concurrent_axes = None
-        construction.backend = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
+    def test_connect_gantry_uses_public_config_constructor(self, monkeypatch):
         fake_gantry = __import__("unittest.mock", fromlist=["MagicMock"]).MagicMock()
-        adapter_calls = []
+        constructor_calls = []
 
-        monkeypatch.setattr(cli, "build_gantry_from_config", lambda path, name: adapter_calls.append((path, name)) or construction)
-        monkeypatch.setattr(cli, "Gantry", lambda **kwargs: fake_gantry)
+        def fake_constructor(**kwargs):
+            constructor_calls.append(kwargs)
+            return fake_gantry
+
+        monkeypatch.setattr(cli, "Gantry", fake_constructor)
 
         result = cli._connect_gantry(Path("gantry.json"), "gantry_1")
 
         assert result is fake_gantry
-        assert adapter_calls == [(Path("gantry.json"), "gantry_1")]
+        assert constructor_calls == [{"config": Path("gantry.json"), "name": "gantry_1"}]
 
     def test_configure_logging_disables_logging_when_off(self, monkeypatch):
         from applied_motion.cli import logging_utils
@@ -465,6 +574,24 @@ class TestMain:
 
         assert called["count"] == 1
 
+    def test_shell_passes_inversion_flags_to_repl(self, monkeypatch):
+        received = {}
+
+        def fake_repl(session, gantry, **kwargs):
+            received.update(kwargs)
+            return 0
+
+        monkeypatch.setattr(cli, "MotionSession", lambda *args, **kwargs: MagicMock())
+        monkeypatch.setattr(cli, "run_repl", fake_repl)
+        monkeypatch.setattr(cli.console, "print", lambda *args, **kwargs: None)
+
+        gantry = MagicMock()
+        gantry.supports_teach.return_value = False
+        args = argparse.Namespace(invert_horizontal=True, invert_vertical=False, invert_depth=True)
+
+        assert cli._run_shell(args, gantry) == 0
+        assert received == {"invert_horizontal": True, "invert_vertical": False, "invert_depth": True}
+
 
 class TestInteractiveOutputStability:
     def test_run_repl_uses_patch_stdout(self, monkeypatch):
@@ -497,3 +624,52 @@ class TestInteractiveOutputStability:
         exit_code = cli.run_repl(__import__("unittest.mock", fromlist=["MagicMock"]).MagicMock(), fake_gantry)
 
         assert exit_code == 1
+
+
+class TestRunReplJogDefaults:
+    def test_repl_uses_cli_default_and_preserves_explicit_velocity(self, monkeypatch):
+        commands = iter(["jog X + 1", "jog X - 2 24", "quit"])
+
+        class PromptSessionStub:
+            def __init__(self, **kwargs):
+                pass
+
+            def prompt(self, prompt_text):
+                return next(commands)
+
+        monkeypatch.setattr(cli, "PromptSession", PromptSessionStub)
+        monkeypatch.setattr(cli.console, "print", lambda *args, **kwargs: None)
+
+        session = MagicMock()
+        gantry = MagicMock()
+        gantry.axes = {"X": MagicMock()}
+
+        assert cli.run_repl(session, gantry) == 1
+
+        assert session.jog.call_args_list == [
+            call("X", "+", 1.0, cli._DEFAULT_CLI_JOG_VELOCITY),
+            call("X", "-", 2.0, 24.0),
+        ]
+
+    def test_repl_passes_inversion_flags_to_embedded_tui(self, monkeypatch):
+        commands = iter(["jog", "quit"])
+        jog_mode_calls = []
+
+        class PromptSessionStub:
+            def __init__(self, **kwargs):
+                pass
+
+            def prompt(self, prompt_text):
+                return next(commands)
+
+        monkeypatch.setattr(cli, "PromptSession", PromptSessionStub)
+        monkeypatch.setattr(cli, "_run_jog_mode", lambda session, gantry, **kwargs: jog_mode_calls.append(kwargs))
+        monkeypatch.setattr(cli.console, "print", lambda *args, **kwargs: None)
+
+        session = MagicMock()
+        gantry = MagicMock()
+        gantry.axes = {"X": MagicMock()}
+
+        assert cli.run_repl(session, gantry, invert_vertical=True) == 1
+
+        assert jog_mode_calls == [{"invert_horizontal": False, "invert_vertical": True, "invert_depth": False}]

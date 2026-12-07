@@ -1,5 +1,5 @@
 {
-    "_comment": "Festo component control config. General config covering fluid control and motion.",
+    "_comment": "Component-level copies of gantry_1 and gantry_2 from the Configurator Superset. Values are not commissioning guidance.",
     "spec_version": "4.0",
     "system_config": {
         "metadata": {}
@@ -8,12 +8,12 @@
         "metadata": {},
         "components": {
             "gantry_1": {
-                "_comment": "FPosBAPI backend test fixture for Gantry. Targets a CECC-X PLC running the FPosBAPI CoDeSys server.",
+                "_comment": "FPosBAPI backend. Targets a CECC-X PLC running the FPosBAPI CoDeSys server.",
+                "uuid": "18056dc6-7877-46ee-a9df-a13d8b3e7597 TOOO: Write tool to get this from FAS config",
                 "component_spec_version": "3.0",
                 "component_class": "gantry",
                 "control_mode": "python",
                 "motion_control": {
-                    "_comment": "TODO: unify control scheme under this config spec",
                     "control_package": "festo-applied-motion",
                     "control_library": "applied_motion",
                     "control_system": "gantry",
@@ -21,13 +21,14 @@
                     "control_handler": "fposbapi_client",
                     "control_modules": {
                         "com_modbus": "FPosBAPIClient",
+                        "_comment": "the keys here probably need to change",
                         "motion_handler": "Gantry"
                     }
                 },
                 "backend": "fposbapi",
                 "interface": {
                     "type": "tcp/ip",
-                    "ip": "192.168.10.25",
+                    "ip": "192.168.10.20",
                     "port": 1234
                 },
                 "axes": {
@@ -52,21 +53,29 @@
                 "concurrent_axes": null
             },
             "gantry_2": {
-                "_comment": "Canonical instantiation parameters for EdconAxis and Gantry in the CMMT + pipettor configuration. IPs and axis names sourced from pipetting reference application system config.",
+                "_comment": "Modbus backend, 4-axis gantry (X/Y/ZP/ZG) carrying a pipettor and a gripper tool.",
                 "component_spec_version": "3.0",
                 "component_class": "gantry",
                 "backend": "modbus",
                 "uuid": "0000-000000000-000000-000",
                 "control_mode": "python",
-                "control_package": "festo-edcon",
-                "control_library": "edcon",
-                "control_system": "edrive",
-                "control_bus": "com_modbus",
-                "control_handler": "motion_handler",
-                "control_modules": {
-                    "_comment": "TODO: Some way of indicating this is per-axis, to not hardwire deps.",
-                    "com_modbus": "ComModbus",
-                    "motion_handler": "MotionHandler"
+                "control_package": "festo-applied-motion",
+                "control_library": "applied_motion",
+                "control_module": "Gantry",
+                "control_backend": "edcon_axis",
+                "control_class": "EdconAxis",
+                "edcon_config": {
+                    "control_mode": "python",
+                    "control_package": "festo-edcon",
+                    "control_library": "edcon",
+                    "control_system": "edrive",
+                    "control_bus": "com_modbus",
+                    "control_handler": "motion_handler",
+                    "control_modules": {
+                        "_comment": "TODO: Some way of indicating this is per-axis, to not hardwire deps.",
+                        "com_modbus": "ComModbus",
+                        "motion_handler": "MotionHandler"
+                    }
                 },
                 "axis_count": 4,
                 "axis_connections": {
@@ -180,7 +189,7 @@
                                 ],
                                 "tools": [
                                     {
-                                        "name": "gripper",
+                                        "name": "gripper_1",
                                         "uuid": null
                                     }
                                 ]
@@ -210,7 +219,7 @@
                                 ],
                                 "tools": [
                                     {
-                                        "name": "pipettor",
+                                        "name": "pipettor_1",
                                         "uuid": null
                                     }
                                 ]
@@ -219,36 +228,6 @@
                         }
                     }
                 }
-            },
-            "controller_1": {
-                "uuid": "1234-000000000-000000-000",
-                "type": {
-                    "typecode": "CECC-X",
-                    "architecture": "codesys"
-                },
-                "component_class": "plc",
-                "control_mode": "python",
-                "control_package": "festo-cpx-io",
-                "control_library": "cpx_io",
-                "control_system": "cpx_system",
-                "control_bus": "cpx_e",
-                "control_module": {
-                    "cpx_e": "CpxE"
-                },
-                "controller": {
-                    "eep": "CpxEEp"
-                },
-                "ip": "192.168.0.2",
-                "modules": {
-                    "eep": "CpxEEp",
-                    "e16di": "CpxE16Di",
-                    "e8do": "CpxE8Do",
-                    "e4iol": "CpxE4Iol"
-                },
-                "tools": [
-                    "macro-dispenser",
-                    "micro-dispenser"
-                ]
             }
         }
     }

@@ -3,12 +3,17 @@
 
 """CLI demo for the FPosBAPI backend.
 
-COMMISSIONING AND TESTING ONLY: this script connects to real hardware. It can
-home, teach, or move axes when explicitly requested. Verify machine safety and
-the selected configuration before running it.
+COMMISSIONING AND TESTING ONLY: construction connects to the PLC and sends an
+initial ``ENABLE`` command, even when no optional action is selected. This
+script can also home, teach, or move axes. Verify machine safety and the
+selected configuration before running it.
 
 The config's ``axes`` mapping defines every axis. The PLC homes all axes in one command, while CLI move
 options explicitly select the axis and target.
+
+Run only after commissioning and safety checks::
+
+    python examples/fposbapi_cli_demo.py --config <commissioned-config.json>
 """
 
 import argparse
@@ -17,6 +22,7 @@ import logging
 
 from collections import deque
 from pathlib import Path
+from applied_motion import Gantry
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +32,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="FPosBAPI gantry demo — commissioning/testing only; connects to real hardware.",
         epilog=(
-            "COMMISSIONING AND TESTING ONLY. This script can command real motion and teach PLC positions. "
-            "Verify the target configuration, machine clearance, and move limits before use."
+            "COMMISSIONING AND TESTING ONLY. Construction connects to the PLC and sends ENABLE; "
+            "this script can command real motion and teach PLC positions. Verify the target "
+            "configuration, machine clearance, and move limits before use."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
@@ -50,18 +57,21 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
-    """Run selected FPosBAPI commissioning/testing actions."""
-    parser = _build_parser()
-    args = parser.parse_args()
-
+def _validate_move_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Validate the all-or-none move arguments before connecting."""
     move_args = (args.move_axis, args.position, args.velocity)
     if any(value is not None for value in move_args) and any(value is None for value in move_args):
         parser.error("--move-axis, --position, and --velocity must be provided together")
     if args.relative and all(value is None for value in move_args):
         parser.error("--relative requires a complete move specification")
 
-    from applied_motion import Gantry
+
+def main() -> None:
+    """Run selected FPosBAPI commissioning/testing actions."""
+    parser = _build_parser()
+    args = parser.parse_args()
+
+    _validate_move_args(parser, args)
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),

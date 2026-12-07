@@ -3,21 +3,27 @@
 
 """Direct, configuration-driven demo for the Modbus/festo-edcon backend.
 
-Edit the constants below for the bench. No command-line arguments are used.
-The bundled ``gantry.json`` contains the Modbus component ``gantry_2``.
-The config's ``axes`` mapping defines every axis. ``MOVEMENTS`` below defines move order.
+COMMISSIONING AND TESTING ONLY: construction opens Modbus connections,
+configures drives, and enables the power stage, even when the action constants
+are left at their defaults. Edit the constants only for a commissioned bench.
+The Configurator-owned consolidated configuration for the selected logical
+system contains the Modbus component ``gantry_2``; its addresses are
+illustrative, not universal defaults.
+The config's ``axes`` mapping defines every axis. ``MOVEMENTS`` defines order.
+
+Run only after commissioning and safety checks::
+
+    python examples/edcon_demo.py
 """
 
 import json
 import logging
-
 from collections import deque
-from pathlib import Path
 
 from applied_motion import Gantry
+from configurator import load_consolidated_config
 
 
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "gantry.json"
 GANTRY_NAME = "gantry_2"
 RUN_REFERENCING = False
 HOME_GANTRY = False
@@ -31,7 +37,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
     with Gantry(
-        config=CONFIG_PATH,
+        config=load_consolidated_config(),
         name=GANTRY_NAME,
         run_referencing=RUN_REFERENCING,
     ) as gantry:

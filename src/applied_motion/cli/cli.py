@@ -57,8 +57,11 @@ Page Up / Page Down    Step axis[2] (typically Z) positive / negative
 
 Jog ladders
 -----------
-Linear axes: 0.1, 0.5, 1, 5, 10, 25, and 50 mm (default 1 mm).
+Linear axes: 0.1, 0.5, 1, 5, 10, 25, 50, 100, 200 mm (default 1 mm).
 Rotary axes: 0.1, 0.5, 1, 5, and 10 degrees (default 1 degree).
+
+Use ``--invert-horizontal``, ``--invert-vertical``, or ``--invert-depth``
+to reverse the direction of the corresponding key pair.
 """
 
 import argparse
@@ -79,7 +82,12 @@ from prompt_toolkit.layout.containers import Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from rich.table import Table, box
 
-from applied_motion.cli.formatting import build_help_block, format_badge, format_bool, format_help_line
+from applied_motion.cli.formatting import (
+    build_help_block,
+    format_badge,
+    format_bool,
+    format_help_line,
+)
 from applied_motion.cli.logging_utils import (
     INHERITED_LOG_LEVEL_CHOICES,
     LOG_LEVEL_CHOICES,
@@ -98,18 +106,27 @@ from applied_motion.cli.theme import (
 
 from applied_motion.applied_motion import Gantry
 from applied_motion.cli.session import MotionSession
-from applied_motion.configurator_adapter import build_gantry_from_config
 
 console = festo_console()
 logger = logging.getLogger(__name__)
 
-_STEP_SIZES = [0.1, 0.5, 1.0, 5.0, 10.0, 25.0, 50.0]  # linear mm ladder
+_STEP_SIZES = [0.1, 0.5, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0]  # linear mm ladder
 _ROTARY_STEP_SIZES = [0.1, 0.5, 1.0, 5.0, 10.0]  # degrees
 _DEFAULT_STEP_IDX = 2
+_DEFAULT_CLI_JOG_VELOCITY = 120.0  # mm/s
+_INVERSION_HELP = (
+    ("--invert-horizontal", "Reverse left/right jog directions"),
+    ("--invert-vertical", "Reverse up/down jog directions"),
+    ("--invert-depth", "Reverse Page Up/Down jog directions"),
+)
 
 _HELP_ENTRIES: list[tuple[str, str]] = [
     ("jog", "Enter arrow-key jog mode"),
-    ("jog <axis> <+/-> <step> [vel]", "Single step-move (axis units; default speed=10 native units/s)"),
+    (
+        "jog <axis> <+/-> <step> [vel]",
+        f"Single step-move (axis units; default speed={_DEFAULT_CLI_JOG_VELOCITY:g} native units/s)",
+    ),
+    *_INVERSION_HELP,
     ("where", "Print current axis positions"),
     ("home", "Home all axes"),
     ("capture <label>", "Record current position as label"),
@@ -141,6 +158,20 @@ _TOP_LEVEL_CMDS = [
 ]
 _DIRECTIONS = ["+", "-"]
 
+
+def _add_jog_direction_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add optional arrow-key direction inversion flags to a CLI parser."""
+    parser.add_argument(
+        "--invert-horizontal", action="store_true", help=_INVERSION_HELP[0][1]
+    )
+    parser.add_argument(
+        "--invert-vertical", action="store_true", help=_INVERSION_HELP[1][1]
+    )
+    parser.add_argument(
+        "--invert-depth", action="store_true", help=_INVERSION_HELP[2][1]
+    )
+
+
 MotionCliExtension = Callable[[argparse._SubParsersAction], None]
 """Extension hook signature for adding extra motion subcommands.
 
@@ -157,35 +188,54 @@ def _axis_position_unit(gantry: Gantry, axis_name: str) -> str:
 
 def _step_sizes_for_axis(axis: object) -> list[float]:
     """Return the jog ladder for an axis's public position unit."""
-    return _ROTARY_STEP_SIZES if getattr(axis, "position_unit", "mm") == "degrees" else _STEP_SIZES
+    return (
+        _ROTARY_STEP_SIZES
+        if getattr(axis, "position_unit", "mm") == "degrees"
+        else _STEP_SIZES
+    )
 
 
 def _adjust_step_indices(axes: dict, step_indices: dict[str, int], change: int) -> None:
     """Advance each axis's ladder index independently, clamped to its ends."""
     for axis_name, axis in axes.items():
         steps = _step_sizes_for_axis(axis)
-        step_indices[axis_name] = max(0, min(len(steps) - 1, step_indices[axis_name] + change))
+        step_indices[axis_name] = max(
+            0, min(len(steps) - 1, step_indices[axis_name] + change)
+        )
 
 
 def _location_table(loc: dict[str, float], gantry: Gantry | None = None) -> Table:
-    units = {axis: _axis_position_unit(gantry, axis) if gantry is not None else "mm" for axis in loc}
+    units = {
+        axis: _axis_position_unit(gantry, axis) if gantry is not None else "mm"
+        for axis in loc
+    }
     unique_units = set(units.values())
     table = Table(
-        show_header=True, header_style="festo.brand", box=box.SIMPLE_HEAD, padding=(0, 1), border_style=FESTO_BLUE_2
+        show_header=True,
+        header_style="festo.brand",
+        box=box.SIMPLE_HEAD,
+        padding=(0, 1),
+        border_style=FESTO_BLUE_2,
     )
     table.add_column("Axis", style="festo.ok")
     table.add_column(
-        f"Position ({next(iter(unique_units))})" if len(unique_units) == 1 else "Position",
+        f"Position ({next(iter(unique_units))})"
+        if len(unique_units) == 1
+        else "Position",
         justify="right",
         style="festo.value",
     )
     for axis, pos in loc.items():
-        position_text = f"{pos:.3f}" if len(unique_units) <= 1 else f"{pos:.3f} {units[axis]}"
+        position_text = (
+            f"{pos:.3f}" if len(unique_units) <= 1 else f"{pos:.3f} {units[axis]}"
+        )
         table.add_row(axis, position_text)
     return table
 
 
-def _positions_table(positions: dict[str, dict[str, float]], gantry: Gantry | None = None) -> Table:
+def _positions_table(
+    positions: dict[str, dict[str, float]], gantry: Gantry | None = None
+) -> Table:
     if not positions:
         return Table(show_header=False, box=None)
     axes = list(next(iter(positions.values())).keys())
@@ -214,7 +264,14 @@ def _build_completer(axis_names: list[str]) -> WordCompleter:
     )  # TODO: Move to cli composer util?
 
 
-def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
+def _run_jog_mode(  # noqa: C901
+    session: MotionSession,
+    gantry: Gantry,
+    *,
+    invert_horizontal: bool = False,
+    invert_vertical: bool = False,
+    invert_depth: bool = False,
+) -> None:
     """Arrow-key driven inline jog TUI.  Press Esc or q to return to REPL."""
     axis_names = list(gantry.axes.keys())
     # axes[2:] are depth axes — cycled via Tab, stepped via PgUp/PgDn
@@ -262,12 +319,24 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
             ]
         key_hints: list[str] = []
         if len(axis_names) >= 1:
-            key_hints.append(f"  ←/→ {axis_names[0]}")
+            left_direction = "+" if invert_horizontal else "-"
+            right_direction = "-" if invert_horizontal else "+"
+            key_hints.append(
+                f"  ←({left_direction}) / →({right_direction}) {axis_names[0]}"
+            )
         if len(axis_names) >= 2:
-            key_hints.append(f"  ↑/↓ {axis_names[1]}")
+            up_direction = "-" if invert_vertical else "+"
+            down_direction = "+" if invert_vertical else "-"
+            key_hints.append(
+                f"  ↑({up_direction}) / ↓({down_direction}) {axis_names[1]}"
+            )
         if depth_axes:
             cycle_hint = " Tab cycle" if len(depth_axes) > 1 else ""
-            key_hints.append(f"  PgUp/PgDn {active}{cycle_hint}")
+            pageup_direction = "-" if invert_depth else "+"
+            pagedown_direction = "+" if invert_depth else "-"
+            key_hints.append(
+                f"  PgUp({pageup_direction})/PgDn({pagedown_direction}) {active}{cycle_hint}"
+            )
         step_summary = ", ".join(
             f"{axis}: {_step_sizes_for_axis(gantry.axes[axis])[state['step_idx'][axis]]:g} "
             f"{_axis_position_unit(gantry, axis)}"
@@ -294,7 +363,9 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
     def _do_jog(axis_name: str, direction: str) -> None:
         if state["busy"]:
             return
-        step = _step_sizes_for_axis(gantry.axes[axis_name])[state["step_idx"][axis_name]]
+        step = _step_sizes_for_axis(gantry.axes[axis_name])[
+            state["step_idx"][axis_name]
+        ]
         unit = _axis_position_unit(gantry, axis_name)
         state["busy"] = True
         state["status"] = ("info", f"Moving {axis_name} {direction}{step:.3g} {unit}…")
@@ -302,12 +373,19 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
 
         def _run() -> None:
             try:
-                state["location"] = session.jog(axis_name, direction, step)
+                state["location"] = session.jog(
+                    axis_name, direction, step, velocity=_DEFAULT_CLI_JOG_VELOCITY
+                )
                 state["status"] = ("ok", f"{direction}{step:.3g} {unit} on {axis_name}")
             except (ValueError, KeyError) as exc:
                 state["status"] = ("warn", f"Limit or config error: {exc}")
             except Exception as exc:
-                logger.exception("CLI jog mode: jog failed axis=%s direction=%s step=%s", axis_name, direction, step)
+                logger.exception(
+                    "CLI jog mode: jog failed axis=%s direction=%s step=%s",
+                    axis_name,
+                    direction,
+                    step,
+                )
                 state["status"] = ("err", f"Error: {exc}")
             finally:
                 state["busy"] = False
@@ -319,21 +397,21 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
 
         @kb.add("left")
         def _(event) -> None:
-            _do_jog(axis_names[0], "-")
+            _do_jog(axis_names[0], "+" if invert_horizontal else "-")
 
         @kb.add("right")
         def _(event) -> None:
-            _do_jog(axis_names[0], "+")
+            _do_jog(axis_names[0], "-" if invert_horizontal else "+")
 
     if len(axis_names) >= 2:
 
         @kb.add("up")
         def _(event) -> None:
-            _do_jog(axis_names[1], "+")
+            _do_jog(axis_names[1], "-" if invert_vertical else "+")
 
         @kb.add("down")
         def _(event) -> None:
-            _do_jog(axis_names[1], "-")
+            _do_jog(axis_names[1], "+" if invert_vertical else "-")
 
     if depth_axes:
 
@@ -341,25 +419,31 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
         def _(event) -> None:
             active = _active_depth()
             if active:
-                _do_jog(active, "+")
+                _do_jog(active, "-" if invert_depth else "+")
 
         @kb.add("pagedown")
         def _(event) -> None:
             active = _active_depth()
             if active:
-                _do_jog(active, "-")
+                _do_jog(active, "+" if invert_depth else "-")
 
         if len(depth_axes) > 1:
 
             @kb.add("tab")
             def _(event) -> None:
                 state["depth_idx"] = (state["depth_idx"] + 1) % len(depth_axes)
-                state["status"] = ("info", f"PgUp/PgDn now controls {depth_axes[state['depth_idx']]}")
+                state["status"] = (
+                    "info",
+                    f"PgUp/PgDn now controls {depth_axes[state['depth_idx']]}",
+                )
 
             @kb.add("s-tab")
             def _(event) -> None:
                 state["depth_idx"] = (state["depth_idx"] - 1) % len(depth_axes)
-                state["status"] = ("info", f"PgUp/PgDn now controls {depth_axes[state['depth_idx']]}")
+                state["status"] = (
+                    "info",
+                    f"PgUp/PgDn now controls {depth_axes[state['depth_idx']]}",
+                )
 
     @kb.add("+")
     def _(event) -> None:
@@ -383,7 +467,14 @@ def _run_jog_mode(session: MotionSession, gantry: Gantry) -> None:  # noqa
     console.print(f"{format_badge('JOG', 'info')} [festo.muted]Returned to REPL.[/]")
 
 
-def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
+def run_repl(  # noqa: C901
+    session: MotionSession,
+    gantry: Gantry,
+    *,
+    invert_horizontal: bool = False,
+    invert_vertical: bool = False,
+    invert_depth: bool = False,
+) -> int:
     """Launch the interactive teach-in REPL for a connected gantry.
 
     Presents a prompt-toolkit REPL that accepts ``jog``, ``capture``,
@@ -398,6 +489,9 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
         gantry: The connected [`Gantry`][applied_motion.applied_motion.Gantry]
             instance whose axes define the tab-completion candidates and
             receive motion commands.
+        invert_horizontal: Reverse left/right direction in arrow-key jog mode.
+        invert_vertical: Reverse up/down direction in arrow-key jog mode.
+        invert_depth: Reverse Page Up/Down direction in arrow-key jog mode.
     """
     axis_names = list(gantry.axes.keys())
     ps: PromptSession[str] = PromptSession(
@@ -442,18 +536,32 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
                 elif cmd == "jog":
                     if len(parts) == 1:
                         # No args → enter arrow-key jog TUI
-                        _run_jog_mode(session, gantry)
+                        _run_jog_mode(
+                            session,
+                            gantry,
+                            invert_horizontal=invert_horizontal,
+                            invert_vertical=invert_vertical,
+                            invert_depth=invert_depth,
+                        )
                     elif len(parts) < 4:
-                        console.print(f"{format_badge('USAGE', 'warn')} [festo.brand]jog[/]")
-                        console.print(f"    {format_help_line('jog', 'Enter arrow-key jog mode')}")
                         console.print(
-                            f"    {format_help_line('jog <axis> <+/-> <step> [vel]', 'Single step-move in native axis units (default speed=10 native units/s)')}"
+                            f"{format_badge('USAGE', 'warn')} [festo.brand]jog[/]"
+                        )
+                        console.print(
+                            f"    {format_help_line('jog', 'Enter arrow-key jog mode')}"
+                        )
+                        console.print(
+                            f"    {format_help_line('jog <axis> <+/-> <step> [vel]', 'Single step-move in native axis units (default speed=30 native units/s)')}"
                         )
                     else:
                         axis = parts[1].upper()
                         direction = parts[2]
                         step = float(parts[3])
-                        vel = float(parts[4]) if len(parts) > 4 else 10.0
+                        vel = (
+                            float(parts[4])
+                            if len(parts) > 4
+                            else _DEFAULT_CLI_JOG_VELOCITY
+                        )
                         try:
                             loc = session.jog(axis, direction, step, vel)
                             console.print(_location_table(loc, gantry))
@@ -467,11 +575,15 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
                                 step,
                                 vel,
                             )
-                            console.print(f"[festo.err]✗[/] Move rejected by axis: {exc}")
+                            console.print(
+                                f"[festo.err]✗[/] Move rejected by axis: {exc}"
+                            )
 
                 elif cmd == "capture":
                     if len(parts) < 2:
-                        console.print(f"[festo.err]✗[/] Usage: {format_help_line('capture <label>')}")
+                        console.print(
+                            f"[festo.err]✗[/] Usage: {format_help_line('capture <label>')}"
+                        )
                         continue
                     label = parts[1]
                     session.capture(label)
@@ -486,7 +598,9 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
                     elif len(parts) >= 3 and parts[1] == "pos":
                         pos_id = int(parts[2])
                         gantry.teach_pos(pos_id=pos_id)
-                        console.print(f"[festo.ok]✓[/] TEACH_POS sent ([festo.ok]pos_id={pos_id}[/])")
+                        console.print(
+                            f"[festo.ok]✓[/] TEACH_POS sent ([festo.ok]pos_id={pos_id}[/])"
+                        )
                     elif len(parts) >= 4 and parts[1] == "tray":
                         tray_id, tray_pos = int(parts[2]), int(parts[3])
                         gantry.teach_tray(tray_id=tray_id, tray_pos=tray_pos)
@@ -496,7 +610,9 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
                     else:
                         console.print("[festo.err]✗[/] Usage:")
                         console.print(f"    {format_help_line('teach pos <pos_id>')}")
-                        console.print(f"    {format_help_line('teach tray <tray_id> <tray_pos>')}")
+                        console.print(
+                            f"    {format_help_line('teach tray <tray_id> <tray_pos>')}"
+                        )
 
                 elif cmd == "list":
                     if not session.positions:
@@ -506,25 +622,35 @@ def run_repl(session: MotionSession, gantry: Gantry) -> int:  # noqa
 
                 elif cmd == "save":
                     if len(parts) < 2:
-                        console.print(f"[festo.err]✗[/] Usage: {format_help_line('save <path>')}")
+                        console.print(
+                            f"[festo.err]✗[/] Usage: {format_help_line('save <path>')}"
+                        )
                         continue
                     session.save(parts[1])
-                    console.print(f"[festo.ok]✓[/] {len(session.positions)} position(s) saved → [bold]{parts[1]}[/]")
+                    console.print(
+                        f"[festo.ok]✓[/] {len(session.positions)} position(s) saved → [bold]{parts[1]}[/]"
+                    )
 
                 elif cmd == "load":
                     if len(parts) < 2:
-                        console.print(f"[festo.err]✗[/] Usage: {format_help_line('load <path>')}")
+                        console.print(
+                            f"[festo.err]✗[/] Usage: {format_help_line('load <path>')}"
+                        )
                         continue
                     before = len(session.positions)
                     session.load(parts[1])
                     added = len(session.positions) - before
-                    console.print(f"[festo.ok]✓[/] {added} position(s) loaded from [bold]{parts[1]}[/]")
+                    console.print(
+                        f"[festo.ok]✓[/] {added} position(s) loaded from [bold]{parts[1]}[/]"
+                    )
 
                 elif cmd == "loglevel":
                     console.print(f"[festo.ok]✓[/] {set_runtime_log_level(parts[1:])}")
 
                 else:
-                    console.print(f"[festo.err]✗[/] Unknown command: [bold]{cmd!r}[/]  (type [festo.ok]help[/])")
+                    console.print(
+                        f"[festo.err]✗[/] Unknown command: [bold]{cmd!r}[/]  (type [festo.ok]help[/])"
+                    )
 
             except (KeyError, ValueError, IndexError) as exc:
                 console.print(f"[festo.err]✗[/] {exc}")
@@ -548,12 +674,7 @@ def _connect_gantry(config_path: Path, gantry_name: str) -> Gantry:
     Returns:
         Connected gantry instance.
     """
-    construction = build_gantry_from_config(config_path, name=gantry_name)
-    return Gantry(
-        axes=construction.axes,
-        concurrent_axes=construction.concurrent_axes,
-        _backend=construction.backend,
-    )
+    return Gantry(config=config_path, name=gantry_name)
 
 
 def _run_shell(args: argparse.Namespace, gantry: Gantry) -> int:
@@ -579,7 +700,13 @@ def _run_shell(args: argparse.Namespace, gantry: Gantry) -> int:
         on_capture_hook = on_capture
 
     session = MotionSession(gantry, on_capture=on_capture_hook)
-    exit_code = run_repl(session, gantry)
+    exit_code = run_repl(
+        session,
+        gantry,
+        invert_horizontal=args.invert_horizontal,
+        invert_vertical=args.invert_vertical,
+        invert_depth=args.invert_depth,
+    )
     console.print("[festo.ok]✓[/] Program shell exited successfully.")
     return exit_code
 
@@ -627,7 +754,9 @@ def _run_status(args: argparse.Namespace, gantry: Gantry) -> int:
     if args.as_json:
         console.print_json(data=status)
     else:
-        console.print(f"[festo.brand]Gantry status[/] [festo.muted]({status.get('backend', 'unknown')})[/]")
+        console.print(
+            f"[festo.brand]Gantry status[/] [festo.muted]({status.get('backend', 'unknown')})[/]"
+        )
 
         summary = status.get("summary", {}) if isinstance(status, dict) else {}
         summary_table = Table(
@@ -641,12 +770,20 @@ def _run_status(args: argparse.Namespace, gantry: Gantry) -> int:
         summary_table.add_column("Summary", style="festo.ok")
         summary_table.add_column("Value", style="festo.value")
         healthy = summary.get("healthy")
-        healthy_badge = format_badge("HEALTHY", "ok") if healthy is True else format_badge("ATTENTION", "err")
+        healthy_badge = (
+            format_badge("HEALTHY", "ok")
+            if healthy is True
+            else format_badge("ATTENTION", "err")
+        )
         summary_table.add_row("health", healthy_badge)
-        summary_table.add_row("supports teach", format_bool(status.get("supports_teach")))
+        summary_table.add_row(
+            "supports teach", format_bool(status.get("supports_teach"))
+        )
         summary_table.add_row("all homed", format_bool(summary.get("all_homed")))
         summary_table.add_row("all stopped", format_bool(summary.get("all_stopped")))
-        summary_table.add_row("all ready", format_bool(summary.get("all_ready_for_motion")))
+        summary_table.add_row(
+            "all ready", format_bool(summary.get("all_ready_for_motion"))
+        )
         summary_table.add_row("axis count", str(summary.get("axis_count", "n/a")))
         console.print(summary_table)
 
@@ -687,7 +824,11 @@ def _run_status(args: argparse.Namespace, gantry: Gantry) -> int:
                 if pos is not None and common_unit is None:
                     pos_text = f"{pos_text} {unit}"
                 error_text = axis_state.get("error")
-                error_cell = "[festo.muted]—[/]" if not error_text else f"[festo.err]{error_text}[/]"
+                error_cell = (
+                    "[festo.muted]—[/]"
+                    if not error_text
+                    else f"[festo.err]{error_text}[/]"
+                )
                 axis_table.add_row(
                     str(axis_name),
                     pos_text,
@@ -699,7 +840,9 @@ def _run_status(args: argparse.Namespace, gantry: Gantry) -> int:
             console.print(axis_table)
 
         controller = status.get("controller", {}) if isinstance(status, dict) else {}
-        if isinstance(controller, dict) and any(value is not None for value in controller.values()):
+        if isinstance(controller, dict) and any(
+            value is not None for value in controller.values()
+        ):
             controller_table = Table(
                 show_header=True,
                 header_style="festo.brand",
@@ -710,13 +853,24 @@ def _run_status(args: argparse.Namespace, gantry: Gantry) -> int:
             )
             controller_table.add_column("Controller", style="festo.ok")
             controller_table.add_column("Value", style="festo.value")
-            controller_table.add_row("sys status", str(controller.get("sys_status") or "n/a"))
-            controller_table.add_row("is error", format_bool(controller.get("is_error")))
-            controller_table.add_row("fpb error", str(controller.get("fpb_error") or "n/a"))
-            controller_table.add_row("read error", str(controller.get("read_err") or "n/a"))
+            controller_table.add_row(
+                "sys status", str(controller.get("sys_status") or "n/a")
+            )
+            controller_table.add_row(
+                "is error", format_bool(controller.get("is_error"))
+            )
+            controller_table.add_row(
+                "fpb error", str(controller.get("fpb_error") or "n/a")
+            )
+            controller_table.add_row(
+                "read error", str(controller.get("read_err") or "n/a")
+            )
             controller_error = controller.get("error")
             controller_table.add_row(
-                "error", "[festo.muted]—[/]" if controller_error is None else f"[festo.err]{controller_error}[/]"
+                "error",
+                "[festo.muted]—[/]"
+                if controller_error is None
+                else f"[festo.err]{controller_error}[/]",
             )
             console.print(controller_table)
     return 0
@@ -733,7 +887,13 @@ def _run_jog(args: argparse.Namespace, gantry: Gantry) -> int:
         Process exit code.
     """
     session = MotionSession(gantry)
-    location = session.jog(args.axis.upper(), args.direction, args.step, args.velocity, timeout=args.timeout)
+    location = session.jog(
+        args.axis.upper(),
+        args.direction,
+        args.step,
+        args.velocity,
+        timeout=args.timeout,
+    )
     console.print(_location_table(location, gantry))
     return 0
 
@@ -789,7 +949,13 @@ def _run_jog_tui(args: argparse.Namespace, gantry: Gantry) -> int:
     """
     console.print(f"{format_badge('CONNECTED', 'ok')} [bold]{gantry!r}[/]")
     session = MotionSession(gantry)
-    _run_jog_mode(session, gantry)
+    _run_jog_mode(
+        session,
+        gantry,
+        invert_horizontal=args.invert_horizontal,
+        invert_vertical=args.invert_vertical,
+        invert_depth=args.invert_depth,
+    )
     return 0
 
 
@@ -809,27 +975,39 @@ def _add_motion_command_parsers(subparsers: argparse._SubParsersAction) -> None:
     home_parser.set_defaults(_handler=_run_home)
 
     status_parser = subparsers.add_parser("status", help="Print gantry status")
-    status_parser.add_argument("--json", dest="as_json", action="store_true", help="Print status as JSON")
+    status_parser.add_argument(
+        "--json", dest="as_json", action="store_true", help="Print status as JSON"
+    )
     status_parser.set_defaults(_handler=_run_status)
 
     jog_parser = subparsers.add_parser("jog", help="Run one non-interactive jog step")
     jog_parser.add_argument("axis", help="Axis name")
-    jog_parser.add_argument("direction", choices=_DIRECTIONS, help="Direction: '+' or '-'")
-    jog_parser.add_argument("step", type=float, help="Jog step in axis native units")
-    jog_parser.add_argument("--velocity", type=float, default=10.0, help="Jog speed in native units/s")
-    jog_parser.add_argument("--timeout", type=int, default=30, help="Move timeout in seconds")
+    jog_parser.add_argument(
+        "direction", choices=_DIRECTIONS, help="Direction: '+' or '-'"
+    )
+    jog_parser.add_argument("step", type=float, help="Jog distance in mm")
+    jog_parser.add_argument(
+        "--velocity", type=float, default=10.0, help="Jog speed in mm/s"
+    )
+    jog_parser.add_argument(
+        "--timeout", type=int, default=30, help="Move timeout in seconds"
+    )
     jog_parser.set_defaults(_handler=_run_jog)
 
     teach_pos_parser = subparsers.add_parser("teach-pos", help="Send backend TEACH_POS")
     teach_pos_parser.add_argument("pos_id", type=int, help="PLC position slot ID")
     teach_pos_parser.set_defaults(_handler=_run_teach_pos)
 
-    teach_tray_parser = subparsers.add_parser("teach-tray", help="Send backend TEACH_TRAY")
+    teach_tray_parser = subparsers.add_parser(
+        "teach-tray", help="Send backend TEACH_TRAY"
+    )
     teach_tray_parser.add_argument("tray_id", type=int, help="PLC tray ID")
     teach_tray_parser.add_argument("tray_pos", type=int, help="PLC tray position index")
     teach_tray_parser.set_defaults(_handler=_run_teach_tray)
 
-    jog_tui_parser = subparsers.add_parser("jog-tui", help="Arrow-key interactive jog TUI")
+    jog_tui_parser = subparsers.add_parser(
+        "jog-tui", help="Arrow-key interactive jog TUI"
+    )
     jog_tui_parser.set_defaults(_handler=_run_jog_tui)
 
 
@@ -874,6 +1052,7 @@ def register_motion_cli(
         metavar="LEVEL",
         help="Python logging level (default: INHERIT from parent CLI, else OFF).",
     )
+    _add_jog_direction_arguments(parser)
     motion_subparsers = parser.add_subparsers(dest="motion_command")
     _add_motion_command_parsers(motion_subparsers)
     for extension in extensions:
@@ -919,6 +1098,7 @@ def build_standalone_motion_parser(
         metavar="LEVEL",
         help="Python logging level (default: OFF).",
     )
+    _add_jog_direction_arguments(parser)
     subparsers = parser.add_subparsers(dest="motion_command")
     _add_motion_command_parsers(subparsers)
     for extension in extensions:

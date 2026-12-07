@@ -3,13 +3,18 @@
 
 """CLI demo for the Modbus/festo-edcon backend.
 
-COMMISSIONING AND TESTING ONLY: this script connects to real hardware. It can
-home or move axes when explicitly requested. Verify machine safety and the
-selected configuration before running it.
+COMMISSIONING AND TESTING ONLY: construction opens Modbus connections,
+configures drives, and enables the power stage, even when no optional action is
+selected. It can also home or move axes. Verify machine safety and the selected
+configuration before running it.
 
 The config's ``axes`` mapping defines the complete axis inventory. Optional
 ``axis_order`` affects only preferred Modbus homing order; the CLI move options
 explicitly select the axis and target for a move.
+
+Run only after commissioning and safety checks::
+
+    python examples/edcon_cli_demo.py --config <commissioned-config.json>
 """
 
 import argparse
@@ -18,6 +23,7 @@ import logging
 
 from collections import deque
 from pathlib import Path
+from applied_motion import Gantry
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +33,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Modbus gantry demo — commissioning/testing only; connects to real hardware.",
         epilog=(
-            "COMMISSIONING AND TESTING ONLY. This script can command real motion. "
-            "Verify the target configuration, machine clearance, and move limits before use."
+            "COMMISSIONING AND TESTING ONLY. Construction opens Modbus connections, configures drives, "
+            "and enables the power stage; this script can command real motion. Verify the target "
+            "configuration, machine clearance, and move limits before use."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
@@ -65,8 +72,6 @@ def main() -> None:
         parser.error("--move-axis, --position, and --velocity must be provided together")
     if args.relative and all(value is None for value in move_args):
         parser.error("--relative requires a complete move specification")
-
-    from applied_motion import Gantry
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),

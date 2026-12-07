@@ -8,6 +8,12 @@ the original linear implementation and remains supported for existing code;
 new applications should use `LinearAxis` instead. The gantry coordinates
 these axis objects through [`Gantry`][applied_motion.applied_motion.Gantry].
 
+!!! warning "Live motion"
+    Construction opens Modbus connections, configures drives, and enables the
+    power stage; homing and movement commands operate real drives. Addresses
+    and motion values below are illustrative, not commissioned settings.
+    Verify commissioning, motion limits, target positions, and machine
+    clearance before connecting or operating a system.
 ---
 
 ## Architecture
@@ -63,7 +69,10 @@ with Gantry(config=Path("modbus-gantry-config.json"), name="gantry_1") as gantry
 
 ---
 
-## Config Shape (Modbus)
+## Config Shape (Modbus component fragment)
+
+This abbreviated fragment is not a complete managed configuration document.
+The addresses are illustrative; replace them only with commissioned values.
 
 ```json
 {
@@ -83,6 +92,8 @@ Supported fields:
 |---|---|---|
 | `backend` | No* | Defaults to `"modbus"` when omitted. |
 | `axes` | Yes | Axis map with `name` + `ip` per axis. Optional `type` is `"linear"` (default) or `"rotary"`. |
+| `min_position` | No | Per-axis optional lower cap in mm; the effective lower bound remains inside the drive-reported software limit. |
+| `max_position` | No | Per-axis optional upper cap in mm; the effective upper bound remains inside the drive-reported software limit. |
 | `axis_order` | No | Optional preferred Modbus homing order. It never limits configured axes; unlisted axes follow `axes` mapping order. `move_to()` follows the caller's movement deque. |
 | `concurrent_axes` | No | Optional subset of axis names that may be batched together. |
 
@@ -111,6 +122,17 @@ Linear-axis positions/velocities use **mm**/**mm/s**. Rotary-axis
 positions/velocities use **degrees**/**degrees/s**. See the
 [RotaryAxis guide](rotary-axis.md) for its conversion and usage details.
 
+### Software-limit clipping
+
+On construction, `EdconAxis` reads the drive's software limits. Optional
+`min_position` and `max_position` values in an axis config can narrow those
+limits; they do not expand beyond the drive-reported bounds. The effective
+public limits are set 1 mm inside the more restrictive bounds. `move()` clamps
+an absolute target, or the resulting absolute target of a relative move, to
+these effective limits before dispatching it to the drive. An out-of-range
+request can therefore move the axis to a limit; this behavior is not a safety
+interlock and does not replace commissioning or clearance checks.
+
 ---
 
 ## Status and Diagnostics
@@ -127,19 +149,25 @@ For Modbus backend, `controller` fields in status are `None` (no shared PLC cont
 
 ---
 
-## Error Handling
+## Live controller checks and move results
 
-Axis-level move failures surface as [`MovementError`][applied_motion.applied_motion.MovementError] from `Gantry.move_to`.
-Malformed movement entries and unknown axis names are skipped and logged.
+Configured construction opens and enables each drive; it also references axes
+by default unless `run_referencing=False` is supplied. Disabling referencing
+does not disable connection setup or the power stage. This read-only example
+checks the effective bounds and current position from a real configured axis:
 
 ```python
-from collections import deque
-from applied_motion.applied_motion import MovementError
+from pathlib import Path
 
-try:
-    gantry.move_to(deque([
-        {"X": {"position": 999999.0, "velocity": 50.0}},
-    ]))
-except MovementError as exc:
-    print(f"Move failed: {exc}")
+from applied_motion import Gantry
+
+with Gantry(config=Path("modbus-gantry-config.json"), name="gantry_1", run_referencing=False) as gantry:
+    axis = gantry.axes["X"]
+    print(f"Effective limits: {axis.min_position} to {axis.max_position} mm")
+    print(f"Current position: {axis.get_current_axis_position()} mm")
 ```
+
+`EdconAxis.move()` returns `False` when the drive reports an unsuccessful motion
+task. `Gantry.move_to()` logs that nonzero result; it does not establish the
+physical axis state or apply a retry policy.
+

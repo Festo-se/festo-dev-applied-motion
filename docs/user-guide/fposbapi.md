@@ -3,6 +3,14 @@
 The FPosBAPI backend connects Python directly to a **CECC-X PLC** running the FPosBAPI CoDeSys server application.
 A single persistent TCP socket carries all motion commands for every axis of the gantry, serialised by an internal threading lock so concurrent Python threads cannot interleave frames.
 
+!!! warning "Live motion"
+    Construction connects to the PLC and sends an initial `ENABLE` command;
+    the backend can also home axes and command real motion. Addresses, axis
+    indexes, and motion values below are illustrative, not commissioned
+    settings. Verify commissioning, the deployed CoDeSys axis mapping, motion
+    limits, target positions, and machine clearance before connecting or
+    operating a system.
+
 ---
 
 ## Architecture
@@ -75,7 +83,7 @@ Example exchange for a move command:
 You normally let `Gantry(config=..., name=...)` create it; for special use cases you can build it directly:
 
 ```python
-from applied_motion.backends.fposbapi_client import FPosBAPIClient
+from applied_motion import FPosBAPIClient
 
 client = FPosBAPIClient(ip="192.168.10.25", port=1234, timeout=10.0)
 ```
@@ -120,10 +128,11 @@ TCP keepalive is enabled on the socket (15 s idle time, 5 s interval) to detect 
 
 ## FPosBAxis
 
-`FPosBAxis` represents a single logical axis of the gantry.
-It stores a **1-based axis index** that must match the axis numbering in the CoDeSys program:
+`FPosBAxis` represents a single logical axis of the gantry. It stores the axis
+index configured by the deployed CoDeSys program; no universal label-to-index
+mapping is assumed. The following assignments are illustrative only:
 
-| Index | Axis |
+| Example index | Example label |
 |---|---|
 | `1` | X |
 | `2` | Y |
@@ -132,8 +141,7 @@ It stores a **1-based axis index** that must match the axis numbering in the CoD
 ### Construction (manual)
 
 ```python
-from applied_motion.backends.fposbapi_client import FPosBAPIClient
-from applied_motion.backends.fposbapi_axis import FPosBAxis
+from applied_motion import FPosBAxis, FPosBAPIClient
 
 client = FPosBAPIClient(ip="192.168.10.25")
 x_axis = FPosBAxis(name="X", index=1, client=client)
@@ -155,6 +163,14 @@ x_axis.move(position=10.0, velocity=50.0, position_type="relative")
 > immediately before the `MOVE_AXIS` command.  When axes move concurrently the two
 > commands are not atomic — use sequential moves when per-move velocity accuracy matters.
 
+### Position limits
+
+The Python `FPosBAxis` proxy does not read or enforce position limits: its
+`min_position` and `max_position` are unbounded, and `move()` sends the supplied
+position to the PLC unchanged. A PLC may accept or reject an out-of-range
+target according to its deployed program; this library does not establish that
+behavior. Use commissioned bounds and local procedures when choosing targets.
+
 ### Reading the current position
 
 ```python
@@ -175,6 +191,8 @@ x_axis.home()  # homes X, Y, and Z together
 ### Drive-ready state and homed state
 
 `FPosBAxis.ready_for_motion()` queries `IS_ENBL`, and `FPosBAxis.is_homed()` queries `IS_HOME`.
+`ready_for_motion()` reports the PLC's enabled-state response; it is not a
+safety interlock and does not prevent later motion commands.
 
 ```python
 if not x_axis.ready_for_motion():
@@ -203,7 +221,9 @@ with Gantry(config=Path("my-gantry-config.json"), name="gantry_1") as gantry:
 then wraps each axis entry in an `FPosBAxis` proxy. Its shared runtime is
 established internally and exposed as `gantry.registry`.
 
-### Supported config keys
+### Supported config keys (component fragment)
+
+This abbreviated object is not a complete managed configuration document.
 
 ```json
 {
@@ -231,18 +251,20 @@ established internally and exposed as `gantry.registry`.
 | `axis_order` | No | Not used to construct or limit axes. FPosBAPI's coordinated `home()` uses one PLC command, and `move_to()` follows the caller's movement deque. |
 | `concurrent_axes` | No | List of axis names allowed to move simultaneously, or `null`. |
 
-### Full config file layout (spec version 3.0)
+### Full config file layout (root spec version 4.0; gantry component version 3.0)
 
 The constructor also accepts the full Festo component config schema used in production:
 
 ```json title="gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "system_config": {"metadata": {}},
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "fposbapi",
                 "interface": {
                     "type": "tcp/ip",
@@ -341,24 +363,24 @@ print(gantry.list_commands())
 
 ## Error Handling
 
-All FPosBAPI errors surface as `FPosBAPIClientError`.
+`FPosBAxis.move()` returns `False` when the PLC responds with a non-`SUCCESS`
+status to `SET_PAR` or `MOVE_AXIS`. This indicates an unsuccessful command
+response; it does not by itself establish the physical axis state.
+`Gantry.move_to()` logs the nonzero result but does not raise `MovementError`
+for it. Communication or protocol exceptions during axis dispatch are wrapped
+in `MovementError`; direct client calls raise `FPosBAPIClientError` subclasses.
+This read-only connection example checks current PLC status and position
+without deliberately provoking an error:
 
 ```python
-from applied_motion.backends.fposbapi_client import FPosBAPIClientError
+from pathlib import Path
 
-try:
-    gantry.move_to(deque([{"X": {"position": 9999.0, "velocity": 80.0}}]))
-except FPosBAPIClientError as exc:
-    print(f"PLC rejected the command: {exc}")
+from applied_motion import Gantry
+
+with Gantry(config=Path("my-gantry-config.json"), name="gantry_1") as gantry:
+    print(gantry.axes["X"].get_current_axis_position())
+    print(gantry.get_status())
 ```
 
-Motion failures at the `Gantry` level raise `MovementError`, which wraps the underlying exception.
-
-```python
-from applied_motion.applied_motion import MovementError
-
-try:
-    gantry.move_to(movements)
-except MovementError as exc:
-    print(f"Gantry move failed: {exc}")
-```
+Do not issue an out-of-range move as an error-handling test. FPosBAPI passes
+the target to the deployed PLC program, whose response is controller-specific.

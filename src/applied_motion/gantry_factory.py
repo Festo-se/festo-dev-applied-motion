@@ -4,9 +4,10 @@
 """Factory helpers for building gantry axes and backend state from config."""
 
 import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from math import inf
-from pathlib import Path
+from typing import Any
 
 from applied_motion.backends.axis_protocol import Axis
 from applied_motion.backends.edcon_axis import EdconAxis
@@ -14,8 +15,11 @@ from applied_motion.backends.fposbapi_axis import FPosBAxis
 from applied_motion.backends.fposbapi_client import FPosBAPIClient
 from applied_motion.backends.linear_axis import LinearAxis
 from applied_motion.backends.rotary_axis import RotaryAxis
-from applied_motion.backends.gantry_backend import FPosBAPIGantryBackend, GantryBackend, ModbusGantryBackend
-from applied_motion.config import GantryConfig
+from applied_motion.backends.gantry_backend import (
+    FPosBAPIGantryBackend,
+    GantryBackend,
+    ModbusGantryBackend,
+)
 
 
 AxisMap = dict[str, Axis]
@@ -50,7 +54,11 @@ class GantryConstruction:
         self.backend.close()
 
 
-def build_modbus_gantry(config: dict | str | Path, name: str = "gantry_1") -> GantryConstruction:
+def _build_modbus_gantry(
+    axes_cfg: Mapping[str, Mapping[str, Any]],
+    axis_order: Sequence[str],
+    concurrent_axis_names: Sequence[str] | None,
+) -> GantryConstruction:
     """Build a Modbus gantry through the configurator runtime.
 
     Args:
@@ -60,18 +68,10 @@ def build_modbus_gantry(config: dict | str | Path, name: str = "gantry_1") -> Ga
     Returns:
         Gantry construction bundle for Modbus backend.
     """
-    construction = build_gantry_from_config(config, name)
-    if not isinstance(construction.backend, ModbusGantryBackend):
-        construction.close()
-        raise ValueError("Configured gantry backend is not Modbus")
-    return construction
-
-
-def _build_modbus_from_gcfg(gcfg: GantryConfig) -> GantryConstruction:
     axes: AxisMap = {}
     owned_axes: list[EdconAxis] = []
     try:
-        for axis_name, axis_config in gcfg.axes_cfg.items():
+        for axis_name, axis_config in axes_cfg.items():
             axis_type = axis_config.get("type", "linear")
             axis_class = LinearAxis if axis_type == "linear" else RotaryAxis
             axis = axis_class(
@@ -87,21 +87,31 @@ def _build_modbus_from_gcfg(gcfg: GantryConfig) -> GantryConstruction:
         try:
             ModbusGantryBackend(owned_axes=owned_axes).close()
         except Exception:
-            logger.exception("Failed to clean up Modbus axes after gantry construction failed")
+            logger.exception(
+                "Failed to clean up Modbus axes after gantry construction failed"
+            )
         raise
-    concurrent_axes: AxisMap | None = (
-        {axis_name: axes[axis_name] for axis_name in gcfg.concurrent_raw if axis_name in axes}
-        if gcfg.concurrent_raw
+    concurrent_axis_map: AxisMap | None = (
+        {
+            axis_name: axes[axis_name]
+            for axis_name in concurrent_axis_names
+            if axis_name in axes
+        }
+        if concurrent_axis_names
         else None
     )
     return GantryConstruction(
         axes=axes,
-        concurrent_axes=concurrent_axes,
-        backend=ModbusGantryBackend(owned_axes=owned_axes, home_order=gcfg.axis_order),
+        concurrent_axes=concurrent_axis_map,
+        backend=ModbusGantryBackend(owned_axes=owned_axes, home_order=axis_order),
     )
 
 
-def build_fposbapi_gantry(config: dict | str | Path, name: str = "gantry_1") -> GantryConstruction:
+def _build_fposbapi_gantry(
+    interface: Mapping[str, Any],
+    axes_cfg: Mapping[str, Mapping[str, Any]],
+    concurrent_axis_names: Sequence[str] | None,
+) -> GantryConstruction:
     """Build an FPosBAPI gantry through the configurator runtime.
 
     Args:
@@ -111,52 +121,33 @@ def build_fposbapi_gantry(config: dict | str | Path, name: str = "gantry_1") -> 
     Returns:
         Gantry construction bundle for FPosBAPI backend.
     """
-    construction = build_gantry_from_config(config, name)
-    if not isinstance(construction.backend, FPosBAPIGantryBackend):
-        construction.close()
-        raise ValueError("Configured gantry backend is not FPosBAPI")
-    return construction
-
-
-def _build_fposbapi_from_gcfg(gcfg: GantryConfig) -> GantryConstruction:
-    conn = gcfg.interface
-    if not isinstance(conn, dict):
-        raise ValueError("FPosBAPI config must contain an 'interface' mapping")
-
-    client_kwargs = {"timeout": conn["timeout"]} if "timeout" in conn else {}
-    client = FPosBAPIClient(ip=conn["ip"], port=conn.get("port", 1234), **client_kwargs)
+    client_kwargs = {"timeout": interface["timeout"]} if "timeout" in interface else {}
+    client = FPosBAPIClient(
+        ip=interface["ip"], port=interface.get("port", 1234), **client_kwargs
+    )
     backend_handler = FPosBAPIGantryBackend(client)
     try:
         client.send_command("ENABLE")
         axes: AxisMap = {
             axis_name: FPosBAxis(
-                name=gcfg.axes_cfg[axis_name]["name"],
-                index=gcfg.axes_cfg[axis_name]["index"],
+                name=axis_config["name"],
+                index=axis_config["index"],
                 client=client,
             )
-            for axis_name in gcfg.axes_cfg
+            for axis_name, axis_config in axes_cfg.items()
         }
-        concurrent_axes: AxisMap | None = (
-            {axis_name: axes[axis_name] for axis_name in gcfg.concurrent_raw if axis_name in axes}
-            if gcfg.concurrent_raw
+        concurrent_axis_map: AxisMap | None = (
+            {
+                axis_name: axes[axis_name]
+                for axis_name in concurrent_axis_names
+                if axis_name in axes
+            }
+            if concurrent_axis_names
             else None
         )
-        return GantryConstruction(axes=axes, concurrent_axes=concurrent_axes, backend=backend_handler)
+        return GantryConstruction(
+            axes=axes, concurrent_axes=concurrent_axis_map, backend=backend_handler
+        )
     except Exception:
         backend_handler.close()
         raise
-
-
-def build_gantry_from_config(config: dict | str | Path, name: str = "gantry_1") -> GantryConstruction:
-    """Build gantry components for configured backend.
-
-    Args:
-        config: Parsed config mapping or JSON file path.
-        name: Component name to load.
-
-    Returns:
-        Gantry construction bundle.
-    """
-    from applied_motion.configurator_adapter import build_gantry_from_config as build_from_configurator
-
-    return build_from_configurator(config, name)
