@@ -516,7 +516,7 @@ def run_repl(  # noqa: C901
                         console.print(f"{format_badge('USAGE', 'warn')} [festo.brand]jog[/]")
                         console.print(f"    {format_help_line('jog', 'Enter arrow-key jog mode')}")
                         console.print(
-                            f"    {format_help_line('jog <axis> <+/-> <step> [vel]', 'Single step-move in native axis units (default speed=30 native units/s)')}"
+                            f"    {format_help_line('jog <axis> <+/-> <step> [vel]', f'Single step-move in native axis units (default speed={_DEFAULT_CLI_JOG_VELOCITY:g} native units/s)')}"
                         )
                     else:
                         axis = parts[1].upper()
@@ -898,8 +898,13 @@ def _add_motion_command_parsers(subparsers: argparse._SubParsersAction) -> None:
     jog_parser = subparsers.add_parser("jog", help="Run one non-interactive jog step")
     jog_parser.add_argument("axis", help="Axis name")
     jog_parser.add_argument("direction", choices=_DIRECTIONS, help="Direction: '+' or '-'")
-    jog_parser.add_argument("step", type=float, help="Jog distance in mm")
-    jog_parser.add_argument("--velocity", type=float, default=10.0, help="Jog speed in mm/s")
+    jog_parser.add_argument("step", type=float, help="Jog step in axis native units")
+    jog_parser.add_argument(
+        "--velocity",
+        type=float,
+        default=_DEFAULT_CLI_JOG_VELOCITY,
+        help=f"Jog speed in native units/s (default: {_DEFAULT_CLI_JOG_VELOCITY:g})",
+    )
     jog_parser.add_argument("--timeout", type=int, default=30, help="Move timeout in seconds")
     jog_parser.set_defaults(_handler=_run_jog)
 

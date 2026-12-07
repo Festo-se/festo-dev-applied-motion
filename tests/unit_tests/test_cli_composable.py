@@ -126,7 +126,7 @@ class TestAxisUnitFormatting:
 
 class TestNativeJogLadders:
     def test_linear_and_rotary_ladders_match_contract(self):
-        assert cli._STEP_SIZES == [0.1, 0.5, 1.0, 5.0, 10.0, 25.0, 50.0]
+        assert cli._STEP_SIZES == [0.1, 0.5, 1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0]
         assert cli._ROTARY_STEP_SIZES == [0.1, 0.5, 1.0, 5.0, 10.0]
 
     def test_axis_uses_its_native_ladder_and_legacy_fallback(self):
@@ -143,15 +143,17 @@ class TestNativeJogLadders:
             "X": MagicMock(position_unit="mm"),
             "R": MagicMock(position_unit="degrees"),
         }
-        step_indices = {"X": 6, "R": 3}
+        linear_last_index = len(cli._STEP_SIZES) - 1
+        rotary_last_index = len(cli._ROTARY_STEP_SIZES) - 1
+        step_indices = {"X": linear_last_index, "R": rotary_last_index - 1}
 
         cli._adjust_step_indices(axes, step_indices, 1)
 
-        assert step_indices == {"X": 6, "R": 4}
+        assert step_indices == {"X": linear_last_index, "R": rotary_last_index}
 
         cli._adjust_step_indices(axes, step_indices, -1)
 
-        assert step_indices == {"X": 5, "R": 3}
+        assert step_indices == {"X": linear_last_index - 1, "R": rotary_last_index - 1}
 
         step_indices = {"X": 0, "R": 0}
 
