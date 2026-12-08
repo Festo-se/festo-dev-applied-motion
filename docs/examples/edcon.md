@@ -1,6 +1,8 @@
 # festo-edcon / Modbus Examples
 
-Copy-paste oriented examples for direct-drive setups using `EdconAxis` and `Gantry`.
+Copy-paste oriented examples for direct-drive setups using `LinearAxis` or
+`RotaryAxis` with `Gantry`. `EdconAxis` remains available for existing code,
+but new linear-axis examples should use `LinearAxis`.
 
 !!! warning "Live motion"
     Construction opens Modbus connections, configures drives, and enables the
@@ -54,11 +56,12 @@ Config example:
 ## 2. Construct manually (without config)
 
 ```python title="connect_manual.py" linenums="1"
-from applied_motion import EdconAxis, Gantry
+from applied_motion.backends.linear_axis import LinearAxis
+from applied_motion.applied_motion import Gantry
 
-x = EdconAxis(name="X", ip="192.168.0.100")
-y = EdconAxis(name="Y", ip="192.168.0.101")
-z = EdconAxis(name="Z", ip="192.168.0.102")
+x = LinearAxis(name="X", ip="192.168.0.100")
+y = LinearAxis(name="Y", ip="192.168.0.101")
+z = LinearAxis(name="Z", ip="192.168.0.102")
 axes = (x, y, z)
 
 try:
@@ -71,6 +74,9 @@ finally:
 
 Manually supplied axes remain caller-owned. Close each axis with its own
 `close()` method when finished; the gantry does not own those axis resources.
+
+For a rotary axis, use [`RotaryAxis Examples`](rotary-axis.md); the class API
+uses degrees and degrees/second.
 
 ---
 

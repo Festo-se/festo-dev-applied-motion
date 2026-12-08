@@ -92,10 +92,12 @@ nav:
   - User Guide:
       - "FPosBAPI Backend": "user-guide/fposbapi.md"
       - "festo-edcon / Modbus Backend": "user-guide/edcon.md"
+      - "RotaryAxis": "user-guide/rotary-axis.md"
       - "CLI Reference": "user-guide/cli.md"
   - Examples:
       - "FPosBAPI": "examples/fposbapi.md"
       - "festo-edcon / Modbus": "examples/edcon.md"
+      - "RotaryAxis": "examples/rotary-axis.md"
   - Festo Resources:
       - "CMMT Product Page":
           "https://www.festo.com/us/en/p/servo-drive-for-synchronous\

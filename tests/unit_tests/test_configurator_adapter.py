@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from configurator import COMPAT, STRICT, ComponentView, Configurator, Registry, ValidationError
 
+from applied_motion.applied_motion import Gantry
 from applied_motion.configurator_adapter import (
     build_gantry_from_view,
     close_gantry_construction,
@@ -72,6 +73,17 @@ def test_legacy_axis_mapping_gets_identity_and_runtime_referencing_override(mock
     assert axes_cfg["ZP"]["name"] == "ZP"
     assert axes_cfg["ZP"]["run_referencing"] is False
     assert "name" not in component["axes"]["ZP"]
+    
+@pytest.mark.parametrize("backend", ["can_bus", "opc_ua"])
+def test_provider_rejects_unsupported_backend_before_build(backend, mocker):
+    factory = mocker.patch("applied_motion.configurator_adapter._build_modbus_gantry")
+    view = _view()
+    view.data["backend"] = backend
+
+    with pytest.raises(ValueError, match=backend):
+        validate_gantry_view(view)
+
+    factory.assert_not_called()
 
 
 @pytest.mark.parametrize("backend", ["can_bus", "opc_ua"])
@@ -82,6 +94,26 @@ def test_provider_rejects_unsupported_backend_before_build(backend, mocker):
 
     with pytest.raises(ValueError, match=backend):
         validate_gantry_view(view)
+
+    factory.assert_not_called()
+
+@pytest.mark.parametrize("backend", ["can_bus", "opc_ua"])
+def test_public_gantry_constructor_preserves_unsupported_backend_value_error(backend, mocker):
+    source = {
+        "spec_version": "4.0",
+        "components": {
+            "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
+                "backend": backend,
+                "axes": {"X": {"name": "X", "ip": "192.168.0.100"}},
+            }
+        }
+    }
+    factory = mocker.patch("applied_motion.configurator_adapter._build_modbus_gantry")
+
+    with pytest.raises(ValueError, match=backend):
+        Gantry(config=source)
 
     factory.assert_not_called()
 
@@ -284,6 +316,7 @@ def test_compat_dispatch_does_not_apply_provider_schema():
 
     assert result.components == ("gantry_1",)
     assert built == ["gantry_1"]
+    assert registration.schema_versions == frozenset({"3.0"})
 
 
 def test_gantry_registration_validates_without_opening_backend():
