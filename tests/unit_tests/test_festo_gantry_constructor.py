@@ -8,10 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from configurator import BuilderError, ValidationError, load_consolidated_config
 
-from applied_motion.applied_motion import Gantry
-from applied_motion.backends.edcon_axis import EdconAxis
-from applied_motion.backends.fposbapi_axis import FPosBAxis
-from applied_motion.backends.fposbapi_client import FPosBAPIClient
+from applied_motion import Gantry, EdconAxis, LinearAxis, FPosBAPIClient, FPosBAxis
 from applied_motion.backends.gantry_backend import ModbusGantryBackend
 
 
@@ -64,10 +61,10 @@ _FPOSBAPI_CONFIG = {
 def patched_edcon_axis(mocker):
     """Return a patched axis factory and the mock axes it creates."""
     axes: dict[str, MagicMock] = {}
-    mock_cls = mocker.patch("applied_motion.gantry_factory.EdconAxis", autospec=True)
+    mock_cls = mocker.patch("applied_motion.gantry_factory.LinearAxis", autospec=True)
 
     def create_axis(name, ip, run_referencing=True, min_position=None, max_position=None):
-        axis = MagicMock(spec=EdconAxis)
+        axis = MagicMock(spec=LinearAxis)
         axis.name = name
         axis.ip = ip
         axes[name] = axis
@@ -264,9 +261,9 @@ def test_fposbapi_provider_rejects_invalid_interface_and_axis_data(patched_fposb
 
 
 def test_partial_modbus_build_failure_closes_created_axes(mocker):
-    axis_x = MagicMock(spec=EdconAxis)
+    axis_x = MagicMock(spec=LinearAxis)
     mocker.patch(
-        "applied_motion.gantry_factory.EdconAxis",
+        "applied_motion.gantry_factory.LinearAxis",
         autospec=True,
         side_effect=[axis_x, RuntimeError("Y connection failed")],
     )
@@ -278,8 +275,8 @@ def test_partial_modbus_build_failure_closes_created_axes(mocker):
 
 
 def test_configurator_loaded_runtime_can_be_shared_between_gantries(mocker):
-    axes = [MagicMock(spec=EdconAxis) for _ in range(3)]
-    mocker.patch("applied_motion.gantry_factory.EdconAxis", autospec=True, side_effect=axes)
+    axes = [MagicMock(spec=LinearAxis) for _ in range(3)]
+    mocker.patch("applied_motion.gantry_factory.LinearAxis", autospec=True, side_effect=axes)
     first = Gantry(config=_MODBUS_CONFIG)
     second_config = {
         "spec_version": "4.0",
