@@ -247,6 +247,23 @@ class TestEdconAxisMoveDriveUnits:
         axis.move(position=10, velocity=1)
         assert axis.position_task.call_args.args[1] == 1
 
+    def test_position_conversion_failure_aborts_without_sentinel_command(self):
+        axis = _make_move_axis()
+        axis._valid_position = MagicMock(side_effect=ValueError("bad position scale"))
+
+        with pytest.raises(ValueError, match="bad position scale"):
+            axis.move(position=50, velocity=100)
+
+        axis.position_task.assert_not_called()
+
+    def test_velocity_conversion_failure_aborts_without_sentinel_command(self):
+        axis = _make_move_axis()
+        axis._valid_velocity = MagicMock(side_effect=ValueError("bad velocity scale"))
+
+        with pytest.raises(ValueError, match="bad velocity scale"):
+            axis.move(position=50, velocity=100)
+
+        axis.position_task.assert_not_called()
 
 # ---------------------------------------------------------------------------
 # EdconAxis.move() — timeout path

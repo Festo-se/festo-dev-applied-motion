@@ -334,7 +334,7 @@ wheels = [
 
 [[package]]
 name = "festo-dev-applied-motion"
-version = "0.9.0"
+version = "0.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "festo-dev-configurator" },
@@ -379,7 +379,7 @@ teach = [
 [package.metadata]
 requires-dist = [
     { name = "festo-dev-configurator", directory = "../festo-dev-configurator" },
-    { name = "festo-edcon", specifier = ">=1.0.1" },
+    { name = "festo-edcon", specifier = ">=1.0.3" },
     { name = "prompt-toolkit", marker = "extra == 'cli'", specifier = ">=3.0.52" },
     { name = "rich", marker = "extra == 'cli'", specifier = ">=14.2.0" },
 ]
@@ -413,7 +413,7 @@ teach = [
 
 [[package]]
 name = "festo-dev-configurator"
-version = "0.4.0"
+version = "0.5.0"
 source = { directory = "../festo-dev-configurator" }
 dependencies = [
     { name = "jsonschema" },
@@ -431,7 +431,7 @@ dev = [
 
 [[package]]
 name = "festo-edcon"
-version = "1.0.1"
+version = "1.0.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ethernetip" },
@@ -439,7 +439,7 @@ dependencies = [
     { name = "rich" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/92/f7/a06a304f001d04b6cadca9079d140edddeb840441ce6df6a18f05e3db7d6/festo_edcon-1.0.1-py3-none-any.whl", hash = "sha256:24df36f530b52af4b78e105a5e35998aabf29b42447aad1559b2dce74f9f0856", size = 118100, upload-time = "2026-05-18T12:36:15.682Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/5c/97a3af4ae65403f2decb23763d615b8da1ed0124e87b08095ccdf6189652/festo_edcon-1.0.3-py3-none-any.whl", hash = "sha256:3a263cf4d1a8180f99001546e714da2802689370dfa07ca02bf5d6234396b0c2", size = 121133, upload-time = "2026-10-01T09:00:48.311Z" },
 ]
 
 [[package]]

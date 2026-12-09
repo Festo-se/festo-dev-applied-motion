@@ -13,7 +13,13 @@ from applied_motion.backends.axis_protocol import Axis
 from applied_motion.backends.edcon_axis import EdconAxis
 from applied_motion.backends.fposbapi_axis import FPosBAxis
 from applied_motion.backends.fposbapi_client import FPosBAPIClient
-from applied_motion.backends.gantry_backend import FPosBAPIGantryBackend, GantryBackend, ModbusGantryBackend
+from applied_motion.backends.linear_axis import LinearAxis
+from applied_motion.backends.rotary_axis import RotaryAxis
+from applied_motion.backends.gantry_backend import (
+    FPosBAPIGantryBackend,
+    GantryBackend,
+    ModbusGantryBackend,
+)
 
 
 AxisMap = dict[str, Axis]
@@ -56,8 +62,9 @@ def _build_modbus_gantry(
     """Build a Modbus gantry through the configurator runtime.
 
     Args:
-        config: Parsed config mapping or JSON file path.
-        name: Component name to load.
+        axes_cfg: Mapping of axis names to Modbus axis configuration mappings.
+        axis_order: Preferred order for homing the configured axes.
+        concurrent_axis_names: Optional names of axes allowed to move concurrently.
 
     Returns:
         Gantry construction bundle for Modbus backend.
@@ -66,7 +73,9 @@ def _build_modbus_gantry(
     owned_axes: list[EdconAxis] = []
     try:
         for axis_name, axis_config in axes_cfg.items():
-            axis = EdconAxis(
+            axis_type = axis_config.get("type", "linear")
+            axis_class = LinearAxis if axis_type == "linear" else RotaryAxis
+            axis = axis_class(
                 name=axis_config["name"],
                 ip=axis_config["ip"],
                 run_referencing=axis_config.get("run_referencing", True),
@@ -102,8 +111,9 @@ def _build_fposbapi_gantry(
     """Build an FPosBAPI gantry through the configurator runtime.
 
     Args:
-        config: Parsed config mapping or JSON file path.
-        name: Component name to load.
+        interface: FPosBAPI connection configuration, including its IP address.
+        axes_cfg: Mapping of axis names to FPosBAPI axis configuration mappings.
+        concurrent_axis_names: Optional names of axes allowed to move concurrently.
 
     Returns:
         Gantry construction bundle for FPosBAPI backend.

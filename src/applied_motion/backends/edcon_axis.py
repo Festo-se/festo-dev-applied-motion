@@ -3,10 +3,13 @@
 
 """Modbus TCP axis backend — direct per-drive edcon/CMMT connection.
 
-[`EdconAxis`][applied_motion.backends.edcon_axis.EdconAxis] is the original Festo gantry axis implementation.  It
-connects directly to an individual CMMT servo/stepper drive via
-Modbus TCP using the ``festo-edcon`` library, and exposes a millimetre-based
-public API that satisfies
+[`EdconAxis`][applied_motion.backends.edcon_axis.EdconAxis] is the original Festo gantry axis implementation. It
+connects directly to an individual CMMT servo/stepper drive via Modbus TCP
+using the ``festo-edcon`` library. For new applications, use the explicit
+[`LinearAxis`][applied_motion.backends.linear_axis.LinearAxis] class for linear
+axes or [`RotaryAxis`][applied_motion.backends.rotary_axis.RotaryAxis] for
+rotary axes. `EdconAxis` remains available for existing code and exposes the
+linear millimetre-based API that satisfies
 [`Axis`][applied_motion.backends.axis_protocol.Axis].
 
 This backend is appropriate when each drive is individually addressable on the
@@ -21,7 +24,7 @@ with the FPosBAPI backend instead.
 
 import logging
 from collections.abc import Callable, Mapping
-from math import inf
+from math import inf, isnan
 from typing import cast
 
 from threading import Thread
@@ -90,19 +93,21 @@ _PNU_TARGET_WINDOW = 11153
 
 # TODO: Process Data communnication failed error on exiting a running program where drive is connected
 class EdconAxis(MotionHandler):
-    """Modbus TCP axis: direct festo-edcon ``MotionHandler`` connection to one drive.
+    """Legacy Modbus TCP axis: direct festo-edcon ``MotionHandler`` connection.
 
-    Wraps low-level Modbus communication and position/velocity unit conversion
-    behind a millimetre-based public API.  All position values accepted and
-    returned by the public methods use **millimetres (mm)** as their unit.
+    This implementation wraps low-level Modbus communication and
+    position/velocity conversion behind a linear millimetre-based API. Prefer
+    [`LinearAxis`][applied_motion.backends.linear_axis.LinearAxis] for new
+    linear-axis code, or [`RotaryAxis`][applied_motion.backends.rotary_axis.RotaryAxis]
+    for rotary axes. Both reuse this class's connection and motion lifecycle.
 
     Attributes:
         name: Human-readable label for this axis (e.g. ``"X"``).
         ip: IPv4 address of the drive's Modbus TCP endpoint.
         com: Active `ComModbus` connection.
         max_speed: Maximum achievable speed in drive velocity units.
-        max_position: Maximum achievable position in mm.
-        min_position: Minimum achievable position in mm.
+        max_position: Maximum achievable position in the axis's public unit.
+        min_position: Minimum achievable position in the axis's public unit.
     """
 
     max_position: float
@@ -113,6 +118,17 @@ class EdconAxis(MotionHandler):
     min_position_fas_units: int
     max_velocity_fas_units: int
     min_velocity_fas_units: int
+
+    position_unit = "mm"
+    velocity_unit = "mm/s"
+    _coordinate_kind = "linear"
+    _position_unit_label = "mm"
+    _position_limit_inset = 1.0
+    _default_input_pos_unit = {"distance": {"unit": "m", "power": 1, "power_of_ten": -3}}
+    _default_input_vel_unit = {
+        "distance": {"unit": "m", "power": 1, "power_of_ten": -3},
+        "time": {"unit": "s", "power": -1, "power_of_ten": 1},
+    }
 
     def __init__(
         self,
@@ -161,73 +177,102 @@ class EdconAxis(MotionHandler):
         self.name = name
         self.ip = ip
         self._closed = False
-        self._motion_handler_initialized = False
-        self.com = ComModbus(self.ip)
-        # Before any PNU access (the reads below): serialise mailbox transactions and poll for completion.
-        edcon_mailbox.install(self.com)
-        super().__init__(self.com)
-        self._motion_handler_initialized = True
-        self.acknowledge_faults()
+        self._power_stage_enable_attempted = False
 
-        self.acknowledge_faults()
-        # self.home()
-        logger.info("Axis '%s': initialized", self.name)
-        self.configure_software_limit_switch(True)
-        logger.info("Axis '%s': software limit switch configured", self.name)
+        try:
+            self.com = ComModbus(self.ip)
+            # Before any PNU access (the reads below): serialise mailbox transactions and poll for completion.
+            edcon_mailbox.install(self.com)
+            super().__init__(self.com)
+            self.acknowledge_faults()
+            # self.home()
+            logger.info("Axis '%s': initialized", self.name)
+            # TODO: Get Software limit switch config status from Drive
+            self.configure_software_limit_switch(True)
+            logger.info("Axis '%s': software limit switch configured", self.name)
 
-        self._neg_sw_limit: int = self.com.read_pnu(834)
-        self._pos_sw_limit: int = self.com.read_pnu(835)
+            self._neg_sw_limit = self.com.read_pnu(834)
+            self._pos_sw_limit = self.com.read_pnu(835)
+            self._min_vel = self.com.read_pnu(11212)
+            self._max_vel = self.com.read_pnu(11213)
+            self._pos_scale_exp = self.com.read_pnu(11724)
+            self._vel_scale_exp = self.com.read_pnu(11725)
 
-        self._min_vel: int = self.com.read_pnu(11212)
-        self._max_vel: int = self.com.read_pnu(11213)
-        self._pos_scale_exp: int = self.com.read_pnu(11724)
-        self._vel_scale_exp: int = self.com.read_pnu(11725)
-        self.input_pos_unit = {"distance": {"unit": "m", "power": 1, "power_of_ten": -3}}
-        self.input_vel_unit = {
-            "distance": {"unit": "m", "power": 1, "power_of_ten": -3},
-            "time": {"unit": "s", "power": -1, "power_of_ten": 1},
-        }
-        self.max_position = -1 + min(
-            max_position,
-            self._valid_position(self._pos_sw_limit, self.input_pos_unit, invert=True),
-        )  # TODO: Fix overshooting following error in drive control
-        self.min_position = 1 + max(
-            min_position,
-            self._valid_position(self._neg_sw_limit, self.input_pos_unit, invert=True),
-        )  # TODO: Fix overshooting following error in drive control
-        self.max_velocity = self._valid_velocity(
-            self._max_vel, self.input_vel_unit, invert=True
-        )  # TODO: Get these from config, compare with SW limits and take most restrictive superset
-        self.min_velocity = self._valid_velocity(
-            self._min_vel, self.input_vel_unit, invert=True
-        )  # TODO: Get these from config, compare with SW limits and take most restrictive superset
+            self.input_pos_unit = self._default_input_pos_unit
+            self.input_vel_unit = self._default_input_vel_unit
+            self._read_axis_specific_configuration()
 
-        logger.info(
-            "Axis '%s': SW limits loaded — neg=%s, pos=%s (drive units)",
-            self.name,
-            self._neg_sw_limit,
-            self._pos_sw_limit,
-        )
-        logger.info(
-            "Axis '%s': SW limits loaded — neg=%s, pos=%s (standard units)",
-            self.name,
-            self.min_position,
-            self.max_position,
-        )
+            if isnan(min_position) or isnan(max_position):
+                raise ValueError("Configured position limits cannot be NaN")
 
-        if target_window_m is not None:
-            self._configure_target_window(float(target_window_m))
+            drive_min, drive_max = self._get_drive_position_bounds()
+            effective_min = max(min_position, self._drive_position_bound_to_axis_unit(drive_min))
+            effective_max = min(max_position, self._drive_position_bound_to_axis_unit(drive_max))
+            if effective_min > effective_max:
+                raise ValueError("Configured and EDCON drive position limits do not overlap")
+            if effective_min != effective_max:
+                effective_min += self._position_limit_inset
+                effective_max -= self._position_limit_inset
+            if effective_min > effective_max:
+                raise ValueError("Effective position limits are empty after applying the axis inset")
+            self.min_position = effective_min  # TODO: Fix overshooting following error in drive control
+            self.max_position = effective_max
 
-        if self.fault_present():
-            logger.warning("Axis '%s': fault present on init", self.name)
-        logger.debug("Axis '%s' fault string: %s", self.name, self.fault_string())
-        logger.debug("Axis '%s' current fault code: %s", self.name, self.current_fault_code())
-        self.acknowledge_faults()
-        self.enable_powerstage()
+            self.max_velocity = self._valid_velocity(self._max_vel, self.input_vel_unit, invert=True)
+            self.min_velocity = self._valid_velocity(self._min_vel, self.input_vel_unit, invert=True)
 
-        if run_referencing:
-            logger.info("Axis '%s': referencing requested during initialization", self.name)
-            self.home()
+            logger.info(
+                "Axis '%s': SW limits loaded — neg=%s, pos=%s (drive units)",
+                self.name,
+                self._neg_sw_limit,
+                self._pos_sw_limit,
+            )
+            logger.info(
+                "Axis '%s': SW limits loaded — neg=%s, pos=%s (standard units)",
+                self.name,
+                self.min_position,
+                self.max_position,
+            )
+
+            if target_window_m is not None:
+                self._configure_target_window(float(target_window_m))
+
+            if self.fault_present():
+                logger.warning("Axis '%s': fault present on init", self.name)
+            logger.debug("Axis '%s' fault string: %s", self.name, self.fault_string())
+            logger.debug("Axis '%s' current fault code: %s", self.name, self.current_fault_code())
+            self.acknowledge_faults()
+            self._power_stage_enable_attempted = True
+            self.enable_powerstage()
+
+            if run_referencing:
+                logger.info("Axis '%s': referencing requested during initialization", self.name)
+                self.home()
+        except Exception:
+            try:
+                self.close()
+            except Exception:
+                logger.exception("Axis '%s': cleanup after initialization failure failed", self.name)
+            raise
+
+    def _read_axis_specific_configuration(self) -> None:
+        """Load coordinate-specific drive state before enabling the power stage."""
+
+    def _get_drive_position_bounds(self) -> tuple[int, int]:
+        """Return the drive position bounds in raw EDCON units."""
+        return self._neg_sw_limit, self._pos_sw_limit
+
+    def _read_integer_pnu(self, pnu: int) -> int:
+        """Read an integer PNU value."""
+        return int(self.com.read_pnu(pnu))
+
+    def _read_current_position_drive_units(self) -> int:
+        """Read the current position in the units expected by position tasks."""
+        return int(super().current_position())
+
+    def _drive_position_bound_to_axis_unit(self, position: int | float) -> float:
+        """Convert a PNU position bound from drive units to the public axis unit."""
+        return self._valid_position(position, self.input_pos_unit, invert=True)
 
     def _configure_target_window(self, target_window_m: float) -> None:
         """Write the target position window (PNU 11153), read it back and log both values.
@@ -268,7 +313,7 @@ class EdconAxis(MotionHandler):
         self._closed = True
 
         first_error: Exception | None = None
-        if getattr(self, "_motion_handler_initialized", False):
+        if getattr(self, "_power_stage_enable_attempted", False):
             try:
                 self.disable_powerstage()
             except Exception as exc:
@@ -276,11 +321,11 @@ class EdconAxis(MotionHandler):
                 first_error = exc
 
         com = getattr(self, "com", None)
-        if com is not None:
+        if com is not None and getattr(com, "io_thread", None) is not None:
             try:
                 com.stop_io()
             except Exception as exc:
-                logger.exception("Axis '%s': failed to stop Modbus I/O during close", getattr(self, "name", "unknown"))
+                logger.exception("Axis '%s': failed to stop Modbus I/O during close", self.name)
                 if first_error is None:
                     first_error = exc
 
@@ -317,7 +362,7 @@ class EdconAxis(MotionHandler):
         """
         if not isinstance(other, EdconAxis):
             return False
-        return self.name == other.name and self.ip == other.ip
+        return self._coordinate_kind == other._coordinate_kind and self.name == other.name and self.ip == other.ip
 
     def __hash__(self) -> int:
         """Return a hash derived from the axis identity fields.
@@ -326,7 +371,7 @@ class EdconAxis(MotionHandler):
         equal hashes, making [`EdconAxis`][applied_motion.backends.edcon_axis.EdconAxis] safe to use in sets and
         as dict keys.
         """
-        return hash((self.name, self.ip))
+        return hash((self._coordinate_kind, self.name, self.ip))
 
     # TODO: Use attrs?
     def home(self, force: bool = True) -> bool:
@@ -349,6 +394,7 @@ class EdconAxis(MotionHandler):
         """
         logger.info("Axis '%s': starting homing sequence (force=%s)", self.name, force)
         self.acknowledge_faults()
+        self._power_stage_enable_attempted = True
         self.enable_powerstage()
         if not force and self.referenced():
             logger.info("Axis '%s': already referenced, referencing run skipped", self.name)
@@ -374,51 +420,52 @@ class EdconAxis(MotionHandler):
         return self.referenced()
 
     def current_position(self):
-        """Transparent wrapper around ``MotionHandler.current_position``.
+        """Return raw position using this axis backend's position source.
 
         # TODO: is this necessary?
 
         Returns the raw position value in the drive's **internal unit system**
-        (drive units, whose scale is determined by PNU 11724 and varies by
-        firmware/configuration — typically 0.001 mm per unit).  Use
+        (drive units, whose scale depends on the axis coordinate type and drive
+        configuration). Use
         [`get_current_axis_position`][applied_motion.backends.edcon_axis.EdconAxis.get_current_axis_position] when you need the position in a
-        consistent, human-readable unit (mm).
+        consistent, human-readable axis unit.
         """
         logger.warning(
             "Axis '%s': current_position() returns a raw drive-unit value — "
             "unit depends on drive configuration (PNU 11724). "
-            "Call get_current_axis_position() for a consistent mm value.",
+            "Call get_current_axis_position() for a consistent %s value.",
             self.name,
+            self._position_unit_label,
         )
-        return super().current_position()
+        return self._read_current_position_drive_units()
 
     @property
     def max_speed(self) -> float:
-        """Return largest allowed speed magnitude for this axis in mm/s.
+        """Return largest allowed speed magnitude for this axis in native units/s.
 
         This derives from configured signed velocity bounds and returns
         absolute maximum magnitude, independent of direction.
 
         Returns:
-            Maximum absolute velocity limit in mm/s.
+            Maximum absolute velocity limit in the axis's native velocity unit.
         """
         return max(abs(self.min_velocity), abs(self.max_velocity))
 
     def get_current_axis_position(self) -> float:
-        """Return the current axis position in the library's canonical output unit (mm).
+        """Return the current axis position in the axis's native output unit.
 
-        Reads the raw drive-unit position from ``MotionHandler.current_position``,
-        then converts it to mm via `_valid_position` with ``invert=True``.
-        The drive's own PNU-reported position-unit scale is used for the
-        conversion, so the result is always consistent regardless of how the
-        drive was configured.
+        Reads the raw position using the backend-specific position source, then
+        converts it to the axis's public unit via
+        ``_valid_position(..., invert=True)``.
+        The axis-specific drive-position scale is used for the conversion, so
+        the result is consistent with the public unit regardless of drive
+        configuration.
 
-        Internal methods (`_check_overshoot`, unit converters) continue to
-        use ``super().current_position()`` directly so their drive-unit arithmetic
-        is unaffected.
+        Movement and clamping paths use the same backend-specific raw-position
+        accessor so current and target values remain in one coordinate frame.
         """
-        _mm_unit = {"distance": {"unit": "m", "power": 1, "power_of_ten": -3}}
-        return self._valid_position(super().current_position(), _mm_unit, invert=True)
+        input_unit = getattr(self, "input_pos_unit", self._default_input_pos_unit)
+        return self._valid_position(self._read_current_position_drive_units(), input_unit, invert=True)
 
     def read_torque(self) -> float | None:
         """Read the drive's actual torque through the parameter mailbox.
@@ -484,7 +531,7 @@ class EdconAxis(MotionHandler):
         else:
             target = current + position
 
-        # target is in mm here; compare against configured mm limits.
+        # Target and configured limits are in this axis's public unit.
         # if self.min_position <= target <= self.max_position:
         #     return target  # already in range, no change needed
         clamped_target = max(self.min_position, min(self.max_position, target))
@@ -499,9 +546,10 @@ class EdconAxis(MotionHandler):
         """Move the axis to a specified position with a given velocity.
 
         Args:
-            position: Target position in millimetres (mm).  Converted internally
-                to drive units before the motion command is issued.
-            velocity: Move velocity in mm/s.  Converted internally to drive units.
+            position: Target position in the axis's native unit. Converted
+                internally to drive units before the motion command is issued.
+            velocity: Move velocity in the axis's native unit per second.
+                Converted internally to drive units.
             timeout: Optional time limit in seconds for the move.  When provided,
                 the motion is launched in a background thread and a stop command
                 is issued if the thread has not finished by the deadline.  When
@@ -538,6 +586,12 @@ class EdconAxis(MotionHandler):
         )
         positioning_type = pos_type == "absolute"
 
+        if self.min_position == self.max_position:
+            current_position = self.get_current_axis_position()
+            target_position = position if positioning_type else current_position + position
+            # TODO: WARN, THIS IS A WEIRD STATE
+            return target_position == current_position == self.min_position
+
         clamped_position = self._clamped_target(position, positioning_type)
         logger.debug("Axis '%s': processing move — clamped_position=%s", self.name, clamped_position)
         validated_position, validated_velocity = self._to_drive_units(clamped_position, position, velocity)
@@ -566,7 +620,7 @@ class EdconAxis(MotionHandler):
         )
         # Skip if already at target (absolute) or zero delta (relative).
         at_target = (
-            abs(validated_position - int(super().current_position())) == 0
+            abs(validated_position - self._read_current_position_drive_units()) == 0
             if positioning_type
             else abs(validated_position) == 0
         )
@@ -580,6 +634,7 @@ class EdconAxis(MotionHandler):
         # enable_powerstage() drops ON (power stage off) for 0.1 s even when the axis is already enabled.
         if self.fault_present():
             self.acknowledge_faults()
+        self._power_stage_enable_attempted = True
         if not self.ready_for_motion() and not self.enable_powerstage():
             # e.g. STO active or the drive refuses to switch on: do not start a task that cannot run
             logger.error("Axis '%s': power stage could not be enabled, move not started", self.name)
@@ -695,13 +750,12 @@ class EdconAxis(MotionHandler):
         return validated_position, validated_velocity
 
     def _check_overshoot(self, validated_position: int, absolute: bool) -> int:
-        """Clamp *validated_position* to the device's stored SW limits.
+        """Clamp *validated_position* to the axis's effective drive limits.
 
-        For absolute moves, clamp directly against
-        ``[_neg_sw_limit, _pos_sw_limit]``.
-        For relative moves, resolve the target against the current position
-        first, then clamp the *delta* so the resulting absolute target stays
-        in range.
+        The public effective limits already combine configured, software, and
+        (for modulo-enabled rotary axes) modulo clipping bounds. For relative
+        moves, resolve the target against the current position first, then
+        clamp the *delta* so the resulting absolute target stays in range.
 
         Args:
             validated_position: Drive-unit position that has already passed
@@ -723,13 +777,14 @@ class EdconAxis(MotionHandler):
         if absolute:
             target = validated_position
         else:
-            current_pos = super().current_position()  # snapshot once; position may change under motion
+            current_pos = self._read_current_position_drive_units()  # Snapshot once during motion.
             target = current_pos + validated_position
 
         if configured_neg_limit <= target <= configured_pos_limit:
             logger.debug(
-                "Axis '%s': clamp diagnostics — configured(mm)=[%s, %s], drive_raw=[%s, %s], target_raw=%s, no clamp applied",
+                "Axis '%s': clamp diagnostics — configured(%s)=[%s, %s], drive_raw=[%s, %s], target_raw=%s, no clamp applied",
                 self.name,
+                self._position_unit_label,
                 self.min_position,
                 self.max_position,
                 self._neg_sw_limit,
@@ -742,16 +797,21 @@ class EdconAxis(MotionHandler):
         scaled_target = self._valid_position(target, self.input_pos_unit, invert=True)
         scaled_clamped_target = self._valid_position(clamped_target, self.input_pos_unit, invert=True)
         logger.warning(
-            "Axis '%s': requested target %s mm is outside configured limits [%s mm, %s mm] — clamping to %s mm",  # TODO: make mm unit here not hard stringed
+            "Axis '%s': requested target %s %s is outside configured limits [%s %s, %s %s] — clamping to %s %s",
             self.name,
             scaled_target,
+            self._position_unit_label,
             self.min_position,
+            self._position_unit_label,
             self.max_position,
+            self._position_unit_label,
             scaled_clamped_target,
+            self._position_unit_label,
         )
         logger.debug(
-            "Axis '%s': clamp diagnostics — configured(mm)=[%s, %s], drive_raw=[%s, %s], target_raw=%s, clamped_raw=%s",
+            "Axis '%s': clamp diagnostics — configured(%s)=[%s, %s], drive_raw=[%s, %s], target_raw=%s, clamped_raw=%s",
             self.name,
+            self._position_unit_label,
             self.min_position,
             self.max_position,
             self._neg_sw_limit,

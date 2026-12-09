@@ -3,10 +3,17 @@
 
 """Direct, configuration-driven demo for the FPosBAPI backend.
 
-Edit the constants below for the bench. No command-line arguments are used.
-The bundled ``gantry.json`` contains the FPosBAPI component ``gantry_1``.
-The config's ``axes`` mapping defines every axis. The PLC homes all axes together, and ``MOVEMENTS`` below
-defines the order for queued moves.
+COMMISSIONING AND TESTING ONLY: construction connects to the PLC and sends an
+initial ``ENABLE`` command, even when the action constants are left at their
+defaults. Edit the constants only for a commissioned bench. This example uses
+the separate bundled ``gantry.json`` and its FPosBAPI component ``gantry_1``;
+its endpoint and axis indexes are illustrative, not universal defaults. The
+config's ``axes`` mapping defines every axis. The PLC homes all axes together,
+and ``MOVEMENTS`` defines the order for queued moves.
+
+Run only after commissioning and safety checks::
+
+    python examples/fposbapi_demo.py
 """
 
 import json
@@ -14,9 +21,7 @@ import logging
 
 from collections import deque
 from pathlib import Path
-
 from applied_motion import Gantry
-
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "gantry.json"
 GANTRY_NAME = "gantry_1"

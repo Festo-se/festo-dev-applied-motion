@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from configurator import COMPAT, STRICT, ComponentView, Configurator, Registry, ValidationError
 
+from applied_motion.applied_motion import Gantry
 from applied_motion.configurator_adapter import (
     build_gantry_from_view,
     close_gantry_construction,
@@ -72,6 +73,17 @@ def test_legacy_axis_mapping_gets_identity_and_runtime_referencing_override(mock
     assert axes_cfg["ZP"]["name"] == "ZP"
     assert axes_cfg["ZP"]["run_referencing"] is False
     assert "name" not in component["axes"]["ZP"]
+    
+@pytest.mark.parametrize("backend", ["can_bus", "opc_ua"])
+def test_provider_rejects_unsupported_backend_before_build(backend, mocker):
+    factory = mocker.patch("applied_motion.configurator_adapter._build_modbus_gantry")
+    view = _view()
+    view.data["backend"] = backend
+
+    with pytest.raises(ValueError, match=backend):
+        validate_gantry_view(view)
+
+    factory.assert_not_called()
 
 
 @pytest.mark.parametrize("backend", ["can_bus", "opc_ua"])
@@ -82,6 +94,26 @@ def test_provider_rejects_unsupported_backend_before_build(backend, mocker):
 
     with pytest.raises(ValueError, match=backend):
         validate_gantry_view(view)
+
+    factory.assert_not_called()
+
+@pytest.mark.parametrize("backend", ["can_bus", "opc_ua"])
+def test_public_gantry_constructor_preserves_unsupported_backend_value_error(backend, mocker):
+    source = {
+        "spec_version": "4.0",
+        "components": {
+            "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
+                "backend": backend,
+                "axes": {"X": {"name": "X", "ip": "192.168.0.100"}},
+            }
+        }
+    }
+    factory = mocker.patch("applied_motion.configurator_adapter._build_modbus_gantry")
+
+    with pytest.raises(ValueError, match=backend):
+        Gantry(config=source)
 
     factory.assert_not_called()
 
@@ -133,6 +165,135 @@ def test_strict_dispatch_rejects_gantry_schema_mismatch_before_building():
     assert built == []
 
 
+@pytest.mark.parametrize(
+    ("backend", "axes", "interface"),
+    [
+        (
+            "modbus",
+            {"X": {"ip": "192.168.0.193", "run_referencing": False}},
+            None,
+        ),
+        (
+            "fposbapi",
+            {"X": {"index": 1}},
+            {"ip": "192.168.10.25", "port": 1234},
+        ),
+    ],
+    ids=["modbus-axis", "fposbapi-axis"],
+)
+def test_strict_gantry_schema_accepts_supported_backend_axis_shapes(backend, axes, interface):
+    built = []
+    component = {
+        "component_type": "gantry",
+        "component_class": "gantry",
+        "component_spec_version": "3.0",
+        "backend": backend,
+        "axes": axes,
+    }
+    if interface is not None:
+        component["interface"] = interface
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+        cleanup=None,
+    )
+
+    result = Configurator.bootstrap(
+        {"spec_version": "4.0", "components": {"gantry_1": component}},
+        "gantry_1",
+        Registry([registration]),
+        validation_mode=STRICT,
+    )
+
+    assert result.components == ("gantry_1",)
+    assert built == ["gantry_1"]
+    result.close()
+
+
+@pytest.mark.parametrize(
+    ("backend", "axes", "interface", "expected_path"),
+    [
+        (
+            "modbus",
+            {"X": {"ip": 192}},
+            None,
+            "components.gantry_1.axes.X.ip",
+        ),
+        (
+            "fposbapi",
+            {"X": {"index": "1"}},
+            {"ip": "192.168.10.25"},
+            "components.gantry_1.axes.X.index",
+        ),
+        (
+            "fposbapi",
+            {"X": {"index": 1}},
+            {"ip": "192.168.10.25", "port": "1234"},
+            "components.gantry_1.interface.port",
+        ),
+    ],
+)
+def test_strict_gantry_schema_rejects_malformed_nested_backend_fields_before_building(
+    backend, axes, interface, expected_path
+):
+    built = []
+    component = {
+        "component_type": "gantry",
+        "component_class": "gantry",
+        "component_spec_version": "3.0",
+        "backend": backend,
+        "axes": axes,
+    }
+    if interface is not None:
+        component["interface"] = interface
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+        cleanup=None,
+    )
+
+    with pytest.raises(ValidationError) as error:
+        Configurator.bootstrap(
+            {"spec_version": "4.0", "components": {"gantry_1": component}},
+            "gantry_1",
+            Registry([registration]),
+            validation_mode=STRICT,
+        )
+
+    assert error.value.code == "SCHEMA_VALIDATION_FAILED"
+    assert error.value.path == expected_path
+    assert built == []
+
+
+def test_strict_gantry_schema_leaves_axis_name_references_to_provider_validator():
+    built = []
+    registration = replace(
+        gantry_registration(),
+        builder=lambda view: built.append(view.name) or object(),
+        cleanup=None,
+    )
+    component = {
+        "component_type": "gantry",
+        "component_class": "gantry",
+        "component_spec_version": "3.0",
+        "backend": "modbus",
+        "axes": {"X": {"ip": "192.168.0.193"}},
+        "axis_order": ["missing_axis"],
+    }
+
+    with pytest.raises(ValidationError) as error:
+        Configurator.bootstrap(
+            {"spec_version": "4.0", "components": {"gantry_1": component}},
+            "gantry_1",
+            Registry([registration]),
+            validation_mode=STRICT,
+        )
+
+    assert error.value.code == "VALIDATOR_FAILED"
+    assert "unknown axes" in str(error.value.cause)
+    assert built == []
+
+
 def test_compat_dispatch_does_not_apply_provider_schema():
     built = []
     registration = replace(
@@ -155,6 +316,7 @@ def test_compat_dispatch_does_not_apply_provider_schema():
 
     assert result.components == ("gantry_1",)
     assert built == ["gantry_1"]
+    assert registration.schema_versions == frozenset({"3.0"})
 
 
 def test_gantry_registration_validates_without_opening_backend():
