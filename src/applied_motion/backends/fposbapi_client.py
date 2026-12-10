@@ -386,7 +386,7 @@ class FPosBAPIClient:
         Sends ``CMD_LIST`` and parses the response to extract the command
         names the connected FPosBAPI server advertises.  The set varies
         between firmware versions, so callers can use this to feature-detect
-        before issuing optional commands (e.g. ``IS_HOME``, ``SYS_STATUS``).
+        before issuing optional commands (e.g. ``IS_HOMED``, ``SYS_STATUS``).
 
         Response layout assumed::
 
@@ -784,6 +784,31 @@ class FPosBAPIClient:
             raise RuntimeError(f"Failed to parse IS_ERROR response: {lines!r}") from exc
         logger.debug("FPosBAPIClient: IS_ERROR → %s", result)
         return result
+
+    def is_homed(self) -> bool:
+        """Return whether the PLC reports that the gantry is homed.
+
+        ``IS_HOMED`` reports global gantry state; the PLC does not expose a
+        separate homing status for each axis.
+
+        Returns:
+            ``True`` if the gantry is homed, otherwise ``False``.
+
+        Raises:
+            FPosBAPIClientError: If the PLC response or communication fails.
+            RuntimeError: If the response does not contain a valid 0/1 flag.
+        """
+        lines = self.send_command("IS_HOMED")
+        try:
+            fields = [field.strip() for field in lines[-1].split(",")]
+            homed_flag = int(fields[2])
+            if homed_flag not in (0, 1):
+                raise ValueError(f"Expected 0 or 1, got {homed_flag}")
+        except (IndexError, ValueError) as exc:
+            raise RuntimeError(f"Failed to parse IS_HOMED response: {lines!r}") from exc
+        homed = bool(homed_flag)
+        logger.debug("FPosBAPIClient: IS_HOMED → %s", homed)
+        return homed
 
     def fpb_error(self) -> str:
         """Return the fieldbus error state via ``FPB_ERROR``.

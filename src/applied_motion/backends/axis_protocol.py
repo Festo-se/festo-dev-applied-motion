@@ -37,12 +37,14 @@ class Axis(Protocol):
         """
         ...
 
-    def home(self, force: bool = True) -> bool:
+    def home(self, rehome_if_referenced: bool = True) -> bool:
         """Run the axis homing/referencing sequence.
 
         Args:
-            force: When ``False``, a backend may skip the referencing run for
-                an axis that is already referenced.
+            rehome_if_referenced: When ``False``, a backend may skip referencing if its
+                homed-state signal reports completion. For coordinated
+                backends, that signal may represent the whole gantry rather
+                than this individual axis.
         """
         ...
 
@@ -55,10 +57,13 @@ class Axis(Protocol):
         ...
 
     def is_homed(self) -> bool:
-        """Return whether this axis reports a valid homed/reference state.
+        """Return whether this axis's backend reports a valid homed state.
+
+        For coordinated backends, the reported state may be gantry-wide and
+        not specific to this individual axis.
 
         Returns:
-            ``True`` if this axis is homed/referenced; ``False`` otherwise.
+            ``True`` if the backend reports a homed state; ``False`` otherwise.
         """
         ...
 

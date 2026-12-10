@@ -122,6 +122,7 @@ TCP keepalive is enabled on the socket (15 s idle time, 5 s interval) to detect 
 - Motion: `enable`, `disable`, `home`, `move_pos`, `move_loc`, `halt`, `resume`, `abort`
 - Teaching: `teach_pos`, `teach_tray`, `read_pos`, `write_pos`, `read_tray`, `write_tray`
 - Diagnostics: `sys_status`, `is_error`, `fpb_error`, `read_err`, `err_log`, `com_log`
+- Diagnostics: `sys_status`, `is_homed`, `is_error`, `fpb_error`, `read_err`, `err_log`, `com_log`
 - Parameters / I/O: `get_par`, `set_par`, `get_io`, `set_io`
 
 ---
@@ -180,9 +181,16 @@ print(f"X is at {pos_mm} mm")
 
 ### Homing
 
-Homing via a single axis proxy sends the `HOME` command to the PLC, which always
-homes **all axes simultaneously**.  Prefer `Gantry.home()` to avoid issuing the
-command more than once.
+The PLC `HOME` command homes **all axes simultaneously**. Calling
+`home(force=True)` (the default) always sends that global command. Calling
+`home(force=False)` first queries the PLC's global `IS_HOMED` state and skips
+`HOME` only if the gantry is already homed; a failed status query is propagated
+without sending `HOME`.
+
+Prefer `Gantry.home()` when using the configured FPosBAPI backend: it performs
+one global status check and issues at most one `HOME` command. The PLC does not
+provide per-axis homed state, so `FPosBAxis.is_homed()` reports the same global
+gantry status for each axis proxy.
 
 ```python
 x_axis.home()  # homes X, Y, and Z together
@@ -190,7 +198,7 @@ x_axis.home()  # homes X, Y, and Z together
 
 ### Drive-ready state and homed state
 
-`FPosBAxis.ready_for_motion()` queries `IS_ENBL`, and `FPosBAxis.is_homed()` queries `IS_HOME`.
+`FPosBAxis.ready_for_motion()` queries `IS_ENBL`, and `FPosBAxis.is_homed()` queries `IS_HOMED`.
 `ready_for_motion()` reports the PLC's enabled-state response; it is not a
 safety interlock and does not prevent later motion commands.
 

@@ -48,13 +48,14 @@ class GantryBackend(Protocol):
         """Return controller diagnostics for status reporting, if available."""
         ...
 
-    def home(self, axes: dict[str, Axis], force: bool = True) -> None:
+    def home(self, axes: dict[str, Axis], rehome_if_referenced: bool = True) -> None:
         """Home all axes represented by *axes*.
 
         Args:
             axes: Axes to home.
-            force: When ``False``, already referenced axes may skip their
-                referencing run where the backend supports it.
+            rehome_if_referenced: When ``False``, the backend may skip homing when its
+                available homed-state signal reports completion. The signal
+                may represent a coordinated gantry rather than each axis.
         """
         ...
 
@@ -114,17 +115,17 @@ class ModbusGantryBackend:
         """Modbus backend has no shared controller diagnostics."""
         return None
 
-    def home(self, axes: dict[str, Axis], force: bool = True) -> None:
+    def home(self, axes: dict[str, Axis], rehome_if_referenced: bool = True) -> None:
         """Home preferred axes first, then all remaining axes sequentially.
 
         Args:
             axes: Axes to home.
-            force: Passed to each axis; ``False`` skips the referencing run of
+            rehome_if_referenced: Passed to each axis; ``False`` skips the referencing run of
                 axes that are already referenced.
         """
         ordered_names = list(dict.fromkeys(name for name in self._home_order if name in axes))
         ordered_names.extend(name for name in axes if name not in ordered_names)
-        home_kwargs = {} if force else {"force": False}
+        home_kwargs = {} if rehome_if_referenced else {"rehome_if_referenced": False}
         for axis_name in ordered_names:
             axes[axis_name].home(**home_kwargs)
 
@@ -214,13 +215,17 @@ class FPosBAPIGantryBackend:
                 "error": f"{type(exc).__name__}: {exc}",
             }
 
-    def home(self, axes: dict[str, Axis], force: bool = True) -> None:
-        """Home all axes through one PLC HOME command.
+    def home(self, axes: dict[str, Axis], rehome_if_referenced: bool = True) -> None:
+        """Home all axes through one PLC HOME command when needed.
 
-        The PLC command always references every axis; ``force`` is accepted
-        for [`GantryBackend`][applied_motion.backends.gantry_backend.GantryBackend]
-        compatibility and does not skip it.
+        The PLC exposes global homed state only. When ``rehome_if_referenced`` is ``False``,
+        query that state once and skip ``HOME`` only when the gantry reports
+        that it is already homed. A failed state query propagates without
+        issuing ``HOME``.
         """
+        if not rehome_if_referenced and self._client.is_homed():
+            logger.info("FPosBAPI gantry backend: gantry already homed; skipping HOME")
+            return
         self._client.send_command("HOME")
 
     def close(self) -> None:

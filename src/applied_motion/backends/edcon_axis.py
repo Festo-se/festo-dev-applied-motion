@@ -374,7 +374,7 @@ class EdconAxis(MotionHandler):
         return hash((self._coordinate_kind, self.name, self.ip))
 
     # TODO: Use attrs?
-    def home(self, force: bool = True) -> bool:
+    def home(self, rehome_if_referenced: bool = True) -> bool:
         """Home the axis by running a referencing task.
 
         Acknowledges any faults, enables the power stage, and then
@@ -382,7 +382,7 @@ class EdconAxis(MotionHandler):
         point.
 
         Args:
-            force: When ``True`` (default), always run the referencing task.
+            rehome_if_referenced: When ``True`` (default), always run the referencing task.
                 When ``False``, skip it if the drive already reports a valid
                 reference, so the call only acknowledges faults and enables
                 the power stage (e.g. recovery after an emergency stop)
@@ -392,11 +392,11 @@ class EdconAxis(MotionHandler):
             MovementError: If the referencing task reports failure (fault
                 during the run, or the drive not ready for motion).
         """
-        logger.info("Axis '%s': starting homing sequence (force=%s)", self.name, force)
+        logger.info("Axis '%s': starting homing sequence (rehome_if_referenced=%s)", self.name, rehome_if_referenced)
         self.acknowledge_faults()
         self._power_stage_enable_attempted = True
         self.enable_powerstage()
-        if not force and self.referenced():
+        if not rehome_if_referenced and self.referenced():
             logger.info("Axis '%s': already referenced, referencing run skipped", self.name)
             return True
         res = self.referencing_task(nonblocking=False)

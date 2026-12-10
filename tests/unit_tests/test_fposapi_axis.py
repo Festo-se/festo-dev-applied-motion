@@ -137,6 +137,7 @@ class TestFPosBAxisHome:
     def test_home_sends_home_command(self, fposbapi_axis_mock):
         fposbapi_axis_mock.home()
         fposbapi_axis_mock._client.try_command.assert_called_once_with("HOME", timeout=None)
+        fposbapi_axis_mock._client.is_homed.assert_not_called()
 
     def test_home_returns_true_on_success(self, fposbapi_axis_mock):
         fposbapi_axis_mock._client.try_command.return_value = True
@@ -150,6 +151,36 @@ class TestFPosBAxisHome:
         fposbapi_axis_mock._client.try_command.side_effect = FPosBAPIClientError("homing failed")
         with pytest.raises(FPosBAPIClientError):
             fposbapi_axis_mock.home()
+
+    def test_home_force_false_skips_global_home_when_gantry_is_homed(self, fposbapi_axis_mock):
+        fposbapi_axis_mock._client.is_homed.return_value = True
+
+        assert fposbapi_axis_mock.home(rehome_if_referenced=False) is True
+
+        fposbapi_axis_mock._client.is_homed.assert_called_once_with()
+        fposbapi_axis_mock._client.try_command.assert_not_called()
+
+    def test_home_force_false_homes_when_gantry_is_not_homed(self, fposbapi_axis_mock):
+        fposbapi_axis_mock._client.is_homed.return_value = False
+
+        assert fposbapi_axis_mock.home(rehome_if_referenced=False) is True
+
+        fposbapi_axis_mock._client.is_homed.assert_called_once_with()
+        fposbapi_axis_mock._client.try_command.assert_called_once_with("HOME", timeout=None)
+
+    def test_home_force_true_bypasses_global_homed_query(self, fposbapi_axis_mock):
+        fposbapi_axis_mock.home(rehome_if_referenced=True)
+
+        fposbapi_axis_mock._client.is_homed.assert_not_called()
+        fposbapi_axis_mock._client.try_command.assert_called_once_with("HOME", timeout=None)
+
+    def test_home_force_false_does_not_home_when_status_query_fails(self, fposbapi_axis_mock):
+        fposbapi_axis_mock._client.is_homed.side_effect = FPosBAPIClientError("status unavailable")
+
+        with pytest.raises(FPosBAPIClientError, match="status unavailable"):
+            fposbapi_axis_mock.home(rehome_if_referenced=False)
+
+        fposbapi_axis_mock._client.try_command.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +220,8 @@ class TestFPosBAxisGetCurrentAxisPosition:
 
     def test_malformed_response_raises_runtime_error(self, fposbapi_axis_mock):
         """A response too short to contain a position field for this axis index
-        must raise RuntimeError rather than silently returning a wrong value."""
+        must raise RuntimeError rather than silently returning a wrong value.
+        """
         # Only 2 fields — field index 2 (X axis) doesn't exist
         fposbapi_axis_mock._client.send_command.return_value = ["1, ROB_POS"]
         with pytest.raises(RuntimeError, match="Failed to parse ROB_POS"):
@@ -232,23 +264,16 @@ class TestFPosBAxisStatus:
         fposbapi_axis_mock._client.send_command.assert_called_with("IS_ENBL")
 
     def test_is_homed_true_when_homed(self, fposbapi_axis_mock):
-        fposbapi_axis_mock._client.send_command.return_value = [
-            "1, IS_HOME, 1, 0, NULL, SUCCESS"
-        ]
+        fposbapi_axis_mock._client.is_homed.return_value = True
         assert fposbapi_axis_mock.is_homed() is True
 
     def test_is_homed_false_when_not_homed(self, fposbapi_axis_mock):
-        fposbapi_axis_mock._client.send_command.return_value = [
-            "1, IS_HOME, 0, 0, NULL, SUCCESS"
-        ]
+        fposbapi_axis_mock._client.is_homed.return_value = False
         assert fposbapi_axis_mock.is_homed() is False
 
-    def test_is_homed_sends_is_home(self, fposbapi_axis_mock):
-        fposbapi_axis_mock._client.send_command.return_value = [
-            "1, IS_HOME, 1, 0, NULL, SUCCESS"
-        ]
+    def test_is_homed_delegates_to_global_client_status(self, fposbapi_axis_mock):
         fposbapi_axis_mock.is_homed()
-        fposbapi_axis_mock._client.send_command.assert_called_with("IS_HOME")
+        fposbapi_axis_mock._client.is_homed.assert_called_once_with()
 
 
 # ---------------------------------------------------------------------------

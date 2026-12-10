@@ -2,7 +2,6 @@
 
 import copy
 import json
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -173,9 +172,9 @@ def test_modbus_home_force_false_keeps_axis_order_and_passes_force(patched_edcon
     axes["X"].home.side_effect = lambda **kw: home_calls.append(("X", kw))
     axes["Y"].home.side_effect = lambda **kw: home_calls.append(("Y", kw))
 
-    gantry.home(force=False)
+    gantry.home(rehome_if_referenced=False)
 
-    assert home_calls == [("Y", {"force": False}), ("X", {"force": False})]
+    assert home_calls == [("Y", {"rehome_if_referenced": False}), ("X", {"rehome_if_referenced": False})]
     gantry.close()
 
 
@@ -201,6 +200,43 @@ def test_fposbapi_home_sends_one_coordinated_command(patched_fposbapi_client):
     gantry.home()
 
     assert [call.args for call in client.send_command.call_args_list].count(("HOME",)) == 1
+    client.is_homed.assert_not_called()
+    gantry.close()
+
+
+def test_fposbapi_home_force_false_skips_home_when_gantry_is_homed(patched_fposbapi_client):
+    _, client = patched_fposbapi_client
+    client.is_homed.return_value = True
+    gantry = Gantry(config=_FPOSBAPI_CONFIG)
+
+    gantry.home(rehome_if_referenced=False)
+
+    client.is_homed.assert_called_once_with()
+    assert [call.args for call in client.send_command.call_args_list].count(("HOME",)) == 0
+    gantry.close()
+
+
+def test_fposbapi_home_force_false_sends_one_home_when_gantry_is_not_homed(patched_fposbapi_client):
+    _, client = patched_fposbapi_client
+    client.is_homed.return_value = False
+    gantry = Gantry(config=_FPOSBAPI_CONFIG)
+
+    gantry.home(rehome_if_referenced=False)
+
+    client.is_homed.assert_called_once_with()
+    assert [call.args for call in client.send_command.call_args_list].count(("HOME",)) == 1
+    gantry.close()
+
+
+def test_fposbapi_home_force_false_does_not_home_when_status_query_fails(patched_fposbapi_client):
+    _, client = patched_fposbapi_client
+    client.is_homed.side_effect = RuntimeError("homed state unavailable")
+    gantry = Gantry(config=_FPOSBAPI_CONFIG)
+
+    with pytest.raises(RuntimeError, match="homed state unavailable"):
+        gantry.home(rehome_if_referenced=False)
+
+    assert [call.args for call in client.send_command.call_args_list].count(("HOME",)) == 0
     gantry.close()
 
 

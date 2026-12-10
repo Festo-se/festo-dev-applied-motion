@@ -551,14 +551,14 @@ class TestEdconAxisMoveProfile:
 
 
 # ---------------------------------------------------------------------------
-# EdconAxis.home(force=...) — skip the referencing run when already referenced
+# EdconAxis.home(rehome_if_referenced=...) — skip the referencing run when already referenced
 # ---------------------------------------------------------------------------
 
 
 class TestEdconAxisHomeForce:
-    """``home(force=False)`` is the recovery call after an emergency stop: acknowledge faults and re-enable the
+    """``home(rehome_if_referenced=False)`` is the recovery call after an emergency stop: acknowledge faults and re-enable the
     power stage, but do not drive an axis that still has a valid reference back to its reference switch.
-    ``home()`` / ``home(force=True)`` keep re-referencing every time."""
+    ``home()`` / ``home(rehome_if_referenced=True)`` keep re-referencing every time."""
 
     def _make_home_axis(self, referenced: bool) -> EdconAxis:
         axis = object.__new__(EdconAxis)
@@ -571,17 +571,17 @@ class TestEdconAxisHomeForce:
 
     def test_force_false_skips_referencing_when_referenced(self):
         axis = self._make_home_axis(referenced=True)
-        assert axis.home(force=False) is True
+        assert axis.home(rehome_if_referenced=False) is True
         axis.acknowledge_faults.assert_called_once()
         axis.enable_powerstage.assert_called_once()
         axis.referencing_task.assert_not_called()
 
     def test_force_false_references_unreferenced_axis(self):
         axis = self._make_home_axis(referenced=False)
-        axis.home(force=False)
+        axis.home(rehome_if_referenced=False)
         axis.referencing_task.assert_called_once_with(nonblocking=False)
 
-    @pytest.mark.parametrize("kwargs", [{}, {"force": True}])
+    @pytest.mark.parametrize("kwargs", [{}, {"rehome_if_referenced": True}])
     def test_default_and_force_true_rereference_referenced_axis(self, kwargs):
         axis = self._make_home_axis(referenced=True)
         axis.home(**kwargs)

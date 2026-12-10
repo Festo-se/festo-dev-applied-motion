@@ -125,17 +125,17 @@ class FPosBAxis:
             )
         return result
 
-    def home(self, force: bool = True) -> bool:
-        """Issue the ``HOME`` command, homing all axes together.
+    def home(self, rehome_if_referenced: bool = True) -> bool:
+        """Issue the global ``HOME`` command when needed.
 
         Args:
-            force: Accepted for [`Axis`][applied_motion.backends.axis_protocol.Axis]
-                compatibility. The PLC ``HOME`` command always references every
-                axis, so ``force=False`` does not skip it.
+            rehome_if_referenced: When ``True``, always issue ``HOME``. When
+                ``False`` (default), query the PLC's global homed state and skip ``HOME``
+                if the gantry is already homed.
 
-        The FPosBAPI ``HOME`` command references every axis simultaneously —
-        there is no per-axis home.  Calling this method on any individual
-        proxy triggers a full multi-axis homing sequence.
+        The PLC exposes only gantry-wide homing state, not per-axis state.
+        Calling this method on any individual proxy can trigger homing of all
+        axes simultaneously.
 
         .. note::
             [`Gantry.home`][applied_motion.applied_motion.Gantry.home] sends a single
@@ -150,7 +150,14 @@ class FPosBAxis:
             ~applied_motion.backends.fposbapi_client.FPosBAPICommunicationError: If a
                 communication or protocol failure occurs.
         """
-        logger.info("FPosBAxis '%s': issuing HOME command (homes all axes)", self.name)
+        if not rehome_if_referenced and self.is_homed():
+            logger.info("FPosBAxis '%s': gantry already homed; skipping HOME", self.name)
+            return True
+        logger.info(
+            "FPosBAxis '%s': issuing HOME command (homes all axes, rehome_if_referenced=%s)",
+            self.name,
+            rehome_if_referenced,
+        )
         return self._client.try_command("HOME", timeout=None)
 
     def get_current_axis_position(self) -> float:
@@ -195,11 +202,10 @@ class FPosBAxis:
         return value
 
     def is_homed(self) -> bool:
-        """Return whether the gantry has been homed via ``IS_HOME``.
+        """Return whether the PLC reports the gantry is homed via ``IS_HOMED``.
 
-        Sends ``IS_HOME`` and interprets the response field that follows the
-        echoed command name.  The PLC returns ``1`` when homing is complete
-        and ``0`` when it is not.
+        This is global gantry state, not a homed-state reading for this
+        individual axis proxy.
 
         Returns:
             ``True`` if the PLC reports the gantry is homed; ``False``
@@ -207,16 +213,10 @@ class FPosBAxis:
 
         Raises:
             ~applied_motion.backends.fposbapi_client.FPosBAPIClientError: If the
-                PLC returns an error response.
-            RuntimeError: If the response cannot be parsed.
+                PLC returns an error response or communication fails.
+            RuntimeError: If the PLC homed-state response cannot be parsed.
         """
-        response = self._client.send_command("IS_HOME")
-        fields = [f.strip() for f in response[-1].split(",")]
-        # fields: msg_id, IS_HOME, value, ERR_ID, ERR_TYPE, SUCCESS
-        try:
-            homed = bool(int(fields[2]))
-        except (IndexError, ValueError) as exc:
-            raise RuntimeError(f"Failed to parse IS_HOME response for axis '{self.name}': {response!r}") from exc
+        homed = self._client.is_homed()
         logger.debug("FPosBAxis '%s': is_homed=%s", self.name, homed)
         return homed
 

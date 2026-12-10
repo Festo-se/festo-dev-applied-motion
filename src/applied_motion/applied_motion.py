@@ -623,11 +623,13 @@ class Gantry:
         if failed_axes:
             raise MovementError(f"Movement failed for axes: {', '.join(failed_axes)}")
 
-    def home(self, force: bool = True) -> None:
+    def home(self, rehome_if_referenced: bool = True) -> None:
         """Home all registered axes.
 
-        For the **FPosBAPI backend**, sends a single ``HOME`` command to the
-        CECC-X PLC which homes all axes in a coordinated sequence.
+        For the **FPosBAPI backend**, sends one global ``HOME`` command to the
+        CECC-X PLC. With ``rehome_if_referenced=False``, the backend queries global
+        ``IS_HOMED`` status once and skips ``HOME`` only when the gantry is
+        already homed.
 
         For a configured **Modbus backend**, homes axes in the optional
         ``axis_order`` preference, then homes any unlisted axes in mapping
@@ -636,13 +638,14 @@ class Gantry:
         is called sequentially.
 
         Args:
-            force: When ``True`` (default), every axis runs its referencing
+            rehome_if_referenced: When ``True`` (default), every axis runs its referencing
                 sequence. When ``False``, Modbus axes that are already
                 referenced only acknowledge faults and enable the power stage;
-                the FPosBAPI ``HOME`` command always references every axis.
+                FPosBAPI checks its global homed state before issuing its
+                coordinated ``HOME`` command.
         """
-        # force is passed only when False, so axes and backends whose home() takes no arguments keep working.
-        home_kwargs = {} if force else {"force": False}
+        # rehome_if_referenced is passed only when False, so axes and backends whose home() takes no arguments keep working.
+        home_kwargs = {} if rehome_if_referenced else {"rehome_if_referenced": False}
         if self._backend is None:
             for axis in self.axes.values():
                 axis.home(**home_kwargs)
