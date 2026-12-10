@@ -188,7 +188,7 @@ class EdconAxis(MotionHandler):
             # self.home()
             logger.info("Axis '%s': initialized", self.name)
             # TODO: Get Software limit switch config status from Drive
-            self.configure_software_limit_switch(True)
+            self.configure_software_limit_switch(self.com.read_pnu(11583))
             logger.info("Axis '%s': software limit switch configured", self.name)
 
             self._neg_sw_limit = self.com.read_pnu(834)
