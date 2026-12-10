@@ -17,7 +17,7 @@ No hardware or network connection required.  The underlying socket is
 replaced with a ``MagicMock`` for all tests.
 """
 
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -166,7 +166,8 @@ class TestFPosBAPIClientCollectResponse:
 
     def test_bare_intermediate_lines_collected(self, client, mocker):
         """Bare non-protocol lines (e.g. CMD_LIST command names) must be
-        collected and reading must continue until the terminal protocol line."""
+        collected and reading must continue until the terminal protocol line.
+        """
         data = iter([
             "1, CMD_LIST, 0, NULL, ACK",
             "ENABLE",
@@ -424,3 +425,33 @@ class TestFPosBAPIClientTryCommand:
         """FPosBAPICommunicationError must be catchable as FPosBAPIClientError."""
         with pytest.raises(FPosBAPIClientError):
             raise FPosBAPICommunicationError("lost")
+
+
+class TestFPosBAPIClientIsHomed:
+    @pytest.mark.parametrize(("flag", "expected"), [("1", True), ("0", False)])
+    def test_is_homed_parses_global_state(self, client, mocker, flag, expected):
+        send_command = mocker.patch.object(
+            client,
+            "send_command",
+            return_value=[f"1, IS_HOMED, {flag}, 0, NULL, SUCCESS"],
+        )
+
+        assert client.is_homed() is expected
+
+        send_command.assert_called_once_with("IS_HOMED")
+
+    @pytest.mark.parametrize(
+        "response",
+        [[], ["1, IS_HOMED"], ["1, IS_HOMED, invalid, 0, NULL, SUCCESS"], ["1, IS_HOMED, 2, 0, NULL, SUCCESS"]],
+    )
+    def test_is_homed_rejects_malformed_global_state(self, client, mocker, response):
+        mocker.patch.object(client, "send_command", return_value=response)
+
+        with pytest.raises(RuntimeError, match="IS_HOMED"):
+            client.is_homed()
+
+    def test_is_homed_propagates_client_errors(self, client, mocker):
+        mocker.patch.object(client, "send_command", side_effect=FPosBAPICommunicationError("PLC offline"))
+
+        with pytest.raises(FPosBAPICommunicationError, match="PLC offline"):
+            client.is_homed()

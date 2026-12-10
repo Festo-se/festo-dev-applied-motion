@@ -161,6 +161,18 @@ class TestGantryIsHomed:
         for axis in axes.values():
             axis.home.assert_called_once()
 
+    def test_home_force_false_is_passed_to_every_axis(self, gantry_mock):
+        gantry_mock.home(rehome_if_referenced=False)
+        for axis in gantry_mock._stub_axes.values():
+            axis.home.assert_called_once_with(rehome_if_referenced=False)
+
+    def test_home_force_false_is_passed_to_the_backend(self):
+        axes = {"X": _make_stub_axis("X")}
+        backend = MagicMock()
+        g = Gantry(axes=axes, _backend=backend)
+        g.home(rehome_if_referenced=False)
+        backend.home.assert_called_once_with(axes, rehome_if_referenced=False)
+
 
 def test_move_to_preserves_user_queue_order():
     """Execute sequential moves in the order supplied by the caller."""

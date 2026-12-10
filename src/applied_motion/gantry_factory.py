@@ -81,6 +81,7 @@ def _build_modbus_gantry(
                 run_referencing=axis_config.get("run_referencing", True),
                 min_position=axis_config.get("min_position", -inf),
                 max_position=axis_config.get("max_position", inf),
+                target_window_m=axis_config.get("target_window_m"),
             )
             axes[axis_name] = axis
             owned_axes.append(axis)
