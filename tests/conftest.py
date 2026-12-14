@@ -322,7 +322,7 @@ def gantry_fposbapi():
         pytest.skip(f"FPosBAPI PLC not reachable at {ip}:{port}")
 
     try:
-        gantry = Gantry.from_config(cfg)
+        gantry = Gantry(config=cfg)
     except FPosBAPIClientError as exc:
         pytest.skip(f"FPosBAPI PLC at {ip}:{port} accepted connection but did not respond: {exc}")
     yield gantry

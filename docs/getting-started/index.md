@@ -4,10 +4,18 @@
 
 | Backend | Hardware | Transport |
 |---|---|---|
-| **Modbus / festo-edcon** (`EdconAxis`) | CMMT / CMMT-ST drives | Modbus TCP per axis |
+| **Modbus / festo-edcon** (`LinearAxis`, `RotaryAxis`) | CMMT / CMMT-ST drives | Modbus TCP per axis |
 | **FPosBAPI** (`FPosBAxis`) | CECC-X PLC with CoDeSys FPosBAPI server | Shared TCP ASCII protocol |
 
 Use this page for the quickest path to a running configuration, then jump into the backend-specific guide.
+
+!!! warning "Live controller I/O and motion"
+    Constructing a configured gantry connects to its controller. Edcon
+    construction opens Modbus connections, configures drives, and enables the
+    power stage; FPosBAPI construction connects and sends `ENABLE`. The
+    addresses, axis indexes, and motion values below are illustrative, not
+    commissioned settings. Confirm the deployed controller configuration and
+    commissioning prerequisites before connecting or operating hardware.
 
 ---
 
@@ -45,26 +53,22 @@ uv pip install -e .
 
 ## Quick start
 
-One direct path to a working gantry session is `Gantry.from_config(...)`.
-Pass it a JSON configuration dict (or path to a JSON file) describing your hardware:
+Construct a gantry directly from a JSON configuration dict (or path to a JSON file) describing your hardware. Registration and runtime setup happen internally; no configurator or registration imports are needed:
 
 ```python
-from pathlib import Path
 from collections import deque
 from applied_motion import Gantry
 
-# Load from a JSON file on disk
-gantry = Gantry.from_config(Path("my-gantry-config.json"))
+with Gantry(config="my-gantry-config.json", name="gantry_1") as gantry:
+    # Home all axes before commanding motion
+    gantry.home()
 
-# Home all axes before commanding motion
-gantry.home()
+    # Move the X axis to 150 mm at 80 mm/s
+    gantry.move_to(deque([{"X": {"position": 150.0, "velocity": 80.0}}]))
 
-# Move the X axis to 150 mm at 80 mm/s
-gantry.move_to(deque([{"X": {"position": 150.0, "velocity": 80.0}}]))
-
-# Read back all axis positions
-print(gantry.get_location())
-# → {'X': 150.0, 'Y': 0.0, 'Z': 0.0}
+    # Read back all axis positions
+    print(gantry.get_location())
+    # → {'X': 150.0, 'Y': 0.0, 'Z': 0.0}
 ```
 
 See [FPosBAPI Examples](../examples/fposbapi.md) for complete examples.
@@ -77,22 +81,23 @@ For direct-drive setups, configure each axis with `name` and `ip`, and set backe
 
 > **Critical prerequisite (Edcon / Modbus):**
 > Each physical axis must be commissioned in **Festo Automation Suite** first (network settings, drive readiness, and motion commissioning).
-> If axes are not commissioned in Festo Automation Suite, Python commands can connect but motion calls are likely to fail or behave unpredictably.
+> Network reachability alone does not establish that a drive is commissioned or ready for the intended application.
 
 ```json title="my-modbus-gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "modbus",
                 "axes": {
                     "X": {"name": "X", "ip": "192.168.0.100"},
                     "Y": {"name": "Y", "ip": "192.168.0.101"},
                     "Z": {"name": "Z", "ip": "192.168.0.102"}
                 },
-                "axis_order": ["X", "Y", "Z"],
                 "concurrent_axes": ["X", "Y"]
             }
         }
@@ -106,13 +111,67 @@ from pathlib import Path
 
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("my-modbus-gantry-config.json"))
-gantry.home()
-gantry.move_to(deque([{"X": {"position": 120.0, "velocity": 60.0}}]))
-print(gantry.get_location())
+with Gantry(config=Path("my-modbus-gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
+    gantry.move_to(deque([{"X": {"position": 120.0, "velocity": 60.0}}]))
+    print(gantry.get_location())
 ```
 
-See [festo-edcon Examples](../examples/edcon.md) for more patterns.
+See [festo-edcon Examples](../examples/edcon.md) for linear-drive patterns.
+
+### RotaryAxis configuration
+
+For rotary drives, select `"type": "rotary"`. The public motion units are
+degrees and degrees/second. This complete config leaves referencing disabled
+at startup; call `gantry.home()` only after confirming homing is safe for the
+mechanism.
+
+```json title="my-rotary-gantry-config.json"
+{
+    "spec_version": "4.0",
+    "system_config": {"metadata": {}},
+    "component_config": {
+        "metadata": {},
+        "components": {
+            "gantry_1": {
+                "component_spec_version": "3.0",
+                "component_class": "gantry",
+                "backend": "modbus",
+                "axes": {
+                    "R": {
+                        "name": "R",
+                        "ip": "192.168.0.110",
+                        "type": "rotary",
+                        "run_referencing": false
+                    }
+                },
+                "axis_order": ["R"],
+                "concurrent_axes": null
+            }
+        }
+    }
+}
+```
+
+After replacing the example IP with your commissioned drive address, load the
+config and command a relative move in degrees:
+
+```python
+from collections import deque
+from pathlib import Path
+
+from applied_motion import Gantry
+
+with Gantry(config=Path("my-rotary-gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
+    gantry.move_to(deque([
+        {"R": {"position": 10.0, "velocity": 5.0, "position_type": "relative"}},
+    ]))
+    print(gantry.get_location())
+```
+
+See the [RotaryAxis guide](../user-guide/rotary-axis.md) and
+[examples](../examples/rotary-axis.md) for more details.
 
 ---
 
@@ -122,11 +181,13 @@ A minimal three-axis FPosBAPI config looks like this:
 
 ```json title="my-gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "fposbapi",
                 "interface": {
                     "type": "tcp/ip",
@@ -138,7 +199,6 @@ A minimal three-axis FPosBAPI config looks like this:
                     "Y": {"name": "Y", "index": 2},
                     "Z": {"name": "Z", "index": 3}
                 },
-                "axis_order": ["X", "Y", "Z"],
                 "concurrent_axes": null
             }
         }
@@ -146,13 +206,13 @@ A minimal three-axis FPosBAPI config looks like this:
 }
 ```
 
-Replace `192.168.10.25` with the actual IP address of your CECC-X PLC.  The `index` values must match the axis numbering configured in the CoDeSys program (1 = X, 2 = Y, 3 = Z by default).
+Replace the illustrative address with the commissioned CECC-X PLC address. The `index` values must match the axis numbering configured in the deployed CoDeSys program; the example values do not define a universal axis-to-index mapping.
 
 ---
 
 ## `component_config` fields that matter most
 
-For production-style config files, `Gantry.from_config(...)` reads under:
+For production-style config files, `Gantry(config=..., name=...)` reads under:
 
 - `component_config.components.<gantry_name>`
 
@@ -164,7 +224,7 @@ Inside `component_config.components`, choose one gantry object (usually `gantry_
 
 - `backend`: must be `"modbus"` or `"fposbapi"`
 - `axes`: per-axis map (shape depends on backend)
-- Optional orchestration fields: `axis_order`, `concurrent_axes`
+- Optional motion fields: `axis_order`, `concurrent_axes`
 
 Example:
 
@@ -178,7 +238,6 @@ Example:
                 "Y": {"name": "Y", "index": 2},
                 "Z": {"name": "Z", "index": 3}
             },
-            "axis_order": ["X", "Y", "Z"],
             "concurrent_axes": null
         }
     }
@@ -247,19 +306,20 @@ How to identify `ip` values:
 
 > **Commissioning reminder (must-do):**
 > Edcon axis communication assumes drives were fully commissioned in **Festo Automation Suite**.
-> If not commissioned, expect at worst damage components and at best failed homing/moves even if network ping succeeds.
+> Confirm the drive commissioning and configured endpoint before connecting; a successful network ping is not a commissioning check.
 
-### 4) `axis_order` and `concurrent_axes`
+### 4) Optional motion ordering and `concurrent_axes`
 
-- `axis_order`: creation/execution order for axes.
-    - Keep list aligned with keys in `axes`.
-- `concurrent_axes`: optional list of axis names allowed to run in same movement batch when `concurrent=False`.
+- `axis_order`: optional preferred order for per-axis homing. It never defines
+    which axes exist; every entry in `axes` is validated and constructed.
+    Unlisted axes follow `axes` mapping order. `move_to()` uses the order of its
+    movement deque instead.
+- `concurrent_axes`: optional list of axis names defined to run in same movement batch when `concurrent=False`.
     - Use `null` to disable backend-driven grouping.
 
 Example:
 
 ```json
-"axis_order": ["X", "Y", "Z"],
 "concurrent_axes": ["X", "Y"]
 ```
 
@@ -270,9 +330,9 @@ Use this process to fill values safely:
 1. Pick backend (`"modbus"` direct-drive or `"fposbapi"` CECC-X PLC).
 2. Create axis inventory table from real hardware:
      - logical name (`X`, `Y`, `Z`...)
-     - device IP (Modbus) or PLC axis index (FPosBAPI)
+    - commissioned device IP (Modbus) or the axis index from the deployed PLC program (FPosBAPI)
 3. Enter `axes` from that table.
-4. Set `axis_order` to your intended deterministic move ordering.
+4. Add `axis_order` only when a preferred per-axis homing sequence is needed.
 5. Add `concurrent_axes` only for axis pairs validated as safe to run together.
 
 Practical inventory example:

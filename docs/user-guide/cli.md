@@ -2,6 +2,14 @@
 
 `festo-dev-applied-motion` ships an interactive commissioning CLI for jogging axes and recording positions.
 
+!!! warning "Live controller I/O and motion"
+   Every CLI command constructs a configured gantry and connects to its
+   controller, including `status` and `where`. Construction can configure
+   and enable drives; commands such as `home`, `jog`, and teach operations can
+   change controller or machine state. Configuration values are not
+   commissioning defaults. Verify the selected configuration and the
+   equipment-specific commissioning and safety requirements before use.
+
 ## Installation
 
 Requires the `cli` extra:
@@ -170,7 +178,7 @@ For FPosBAPI backends, use `teach pos <id>` after each capture to commit the pos
 from applied_motion import Gantry
 from applied_motion.cli import MotionSession
 
-with Gantry.from_config("gantry.json") as gantry:
+with Gantry(config="gantry.json", name="gantry_1") as gantry:
     gantry.home()
     session = MotionSession(gantry)
     session.jog("X", "+", 5.0)           # step 5 mm
@@ -181,6 +189,7 @@ with Gantry.from_config("gantry.json") as gantry:
 The `on_capture` hook fires after every `capture` call — use it to commit positions to the PLC:
 
 ```python
+# Supply this mapping from captured labels to valid PLC position IDs.
 def plc_hook(label: str, pos: dict[str, float]) -> None:
     gantry.teach_pos(pos_id=label_to_id[label])
 

@@ -8,7 +8,6 @@ for sequential or concurrent positioning.
 
 Pass ``config=...`` to [`Gantry`][applied_motion.applied_motion.Gantry] to instantiate the correct backend
 automatically from a JSON configuration dict or file.
-[`Gantry.from_config`][applied_motion.applied_motion.Gantry.from_config] is a convenience wrapper around that constructor path.
 """
 
 from typing import Iterator, TypedDict, TypeAlias
@@ -19,9 +18,11 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from configurator import BuilderError, RuntimeRegistry, ValidationError
+
 from applied_motion.backends.axis_protocol import Axis
 from applied_motion.backends.gantry_backend import ControllerDiagnostics, GantryBackend
-from applied_motion.gantry_factory import build_gantry_from_config
+from applied_motion.gantry_factory import GantryConstruction
 
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,8 @@ class AxisStatus(TypedDict):
     """Per-axis status payload returned by [`Gantry.get_status`][applied_motion.applied_motion.Gantry.get_status]."""
 
     position_mm: float | None
+    position: float | None
+    position_unit: str
     is_homed: bool | None
     is_stopped: bool | None
     ready_for_motion: bool | None
@@ -106,7 +109,38 @@ class Gantry:
         axes: Mapping of axis name → axis instance for all registered axes.
         concurrent_axes: Optional mapping of axes that may move simultaneously.
             When ``None``, no concurrent grouping is applied.
+        registry: Shared lazy configuration runtime, or ``None`` for manual construction.
     """
+
+    def __new__(
+        cls,
+        axes: AxisMap | None = None,
+        concurrent_axes: AxisMap | None = None,
+        *,
+        config: dict | str | Path | None = None,
+        name: str = "gantry_1",
+        _backend: GantryBackend | None = None,
+        registry: RuntimeRegistry | None = None,
+        run_referencing: bool | None = None,
+    ) -> "Gantry":
+        """Resolve config-backed construction through the shared runtime."""
+        if config is None and registry is None:
+            return super().__new__(cls)
+        if (axes is not None or _backend is not None) and (config is not None or registry is not None):
+            raise ValueError("Pass either config or axes/concurrent_axes, not both")
+        options = {"run_referencing": run_referencing} if run_referencing is not None else None
+        if registry is None:
+            if config is None:
+                raise ValueError("config must be provided when no shared registry is supplied")
+            runtime = RuntimeRegistry(config, options=options)
+        else:
+            runtime = registry
+        try:
+            return runtime.resolve(name, "gantry", source=config, options=options)
+        except (BuilderError, ValidationError) as exc:
+            if isinstance(exc.cause, ValueError):
+                raise exc.cause from exc
+            raise
 
     def __init__(
         self,
@@ -116,6 +150,8 @@ class Gantry:
         config: dict | str | Path | None = None,
         name: str = "gantry_1",
         _backend: GantryBackend | None = None,
+        registry: RuntimeRegistry | None = None,
+        run_referencing: bool | None = None,
     ) -> None:
         """Initialise the gantry with the provided axis mapping.
 
@@ -138,14 +174,21 @@ class Gantry:
             name: Gantry component name to load from ``config``.
             _backend: Internal backend strategy object that owns backend-
                 specific gantry behavior.
+            registry: Optional existing shared runtime to join. When provided,
+                ``config`` is attached as an additional source when supplied.
+            run_referencing: When ``True``, automatically home once after
+                storing manually supplied axes and backend. For configured
+                gantries, this is an explicit override applied by the
+                configuration adapter; ``False`` and ``None`` do not trigger
+                manual construction homing.
         """
+        if getattr(self, "_runtime_registry", None) is not None:
+            return
         if config is not None:
             if axes is not None or concurrent_axes is not None or _backend is not None:
                 raise ValueError("Pass either config or axes/concurrent_axes, not both")
-            build = build_gantry_from_config(config, name)
-            axes = build.axes
-            concurrent_axes = build.concurrent_axes
-            _backend = build.backend
+        if registry is not None:
+            raise RuntimeError("Registry-backed construction must be resolved by Gantry.__new__")
 
         if axes is None:
             raise ValueError("axes must be provided when config is not supplied")
@@ -153,22 +196,28 @@ class Gantry:
         self.axes = axes
         self.concurrent_axes = concurrent_axes
         self._backend = _backend
+        self.registry = None
+        self._runtime_registry = None
+        self._registry_owner = False
+        self._closed = False
         logger.info("Gantry: initialized with axes=%s", list(axes.keys()))
         if concurrent_axes:
             logger.debug("Gantry: concurrent axes=%s", list(concurrent_axes.keys()))
+        if run_referencing is True:
+            self.home()
 
     @classmethod
-    def from_config(cls, config: dict | str | Path, name: str = "gantry_1") -> "Gantry":
-        """Instantiate a [`Gantry`][applied_motion.applied_motion.Gantry] from a configuration dict or JSON file.
-
-        Args:
-            config: Parsed configuration mapping or JSON file path.
-            name: Component name to load from config.
-
-        Returns:
-            Initialised [`Gantry`][applied_motion.applied_motion.Gantry] instance.
-        """
-        return cls(config=config, name=name)
+    def _from_construction(cls, construction: GantryConstruction, registry: RuntimeRegistry) -> "Gantry":
+        """Wrap one package-built construction in the public runtime facade."""
+        instance = object.__new__(cls)
+        instance.axes = construction.axes
+        instance.concurrent_axes = construction.concurrent_axes
+        instance._backend = construction.backend
+        instance.registry = registry
+        instance._runtime_registry = registry
+        instance._registry_owner = False
+        instance._closed = False
+        return instance
 
     def __repr__(self) -> str:
         """Return an unambiguous string representation of the gantry."""
@@ -316,10 +365,11 @@ class Gantry:
                 [`Axis.move`][applied_motion.backends.axis_protocol.Axis.move].
 
         Returns:
-            ``0`` on success, ``1`` on failure.
+            ``0`` on success, ``1`` when the axis reports an unsuccessful result.
 
         Raises:
             AxisNotFoundError: If the axis name is not found in ``axes``.
+            MovementError: If the axis raises an exception.
         """
         ((axis_name, kinematic_params),) = movement.items()
 
@@ -510,8 +560,11 @@ class Gantry:
         For the **FPosBAPI backend**, sends a single ``HOME`` command to the
         CECC-X PLC which homes all axes in a coordinated sequence.
 
-        For the **Modbus backend**, iterates over every axis in insertion
-        order and calls [`Axis.home`][applied_motion.backends.axis_protocol.Axis.home] on each one sequentially.
+        For a configured **Modbus backend**, homes axes in the optional
+        ``axis_order`` preference, then homes any unlisted axes in mapping
+        order. Manually injected axes are homed in mapping order. For both
+        paths, [`Axis.home`][applied_motion.backends.axis_protocol.Axis.home]
+        is called sequentially.
         """
         if self._backend is None:
             for axis in self.axes.values():
@@ -523,8 +576,21 @@ class Gantry:
     def close(self) -> None:
         """Close backend-owned resources.
 
-        Safe to call multiple times.
+        Safe to call multiple times. Only the object that first created the
+        shared runtime closes the entire session; joined components leave it
+        open for their owner.
         """
+        if self._runtime_registry is not None:
+            if self._registry_owner:
+                self._runtime_registry.close()
+            return
+        self._close_backend()
+
+    def _close_backend(self) -> None:
+        """Close the backend without recursively closing the shared runtime."""
+        if self._closed:
+            return
+        self._closed = True
         if self._backend is not None:
             self._backend.close()
 
@@ -587,13 +653,18 @@ class Gantry:
         """
         axis_state: AxisStatus = {
             "position_mm": None,
+            "position": None,
+            "position_unit": getattr(axis, "position_unit", "mm"),
             "is_homed": None,
             "is_stopped": None,
             "ready_for_motion": None,
             "error": None,
         }
         try:
-            axis_state["position_mm"] = axis.get_current_axis_position()
+            position = axis.get_current_axis_position()
+            axis_state["position"] = position
+            if axis_state["position_unit"] == "mm":
+                axis_state["position_mm"] = position
             axis_state["is_homed"] = axis.is_homed()
             axis_state["is_stopped"] = axis.stopped()
             axis_state["ready_for_motion"] = axis.ready_for_motion()
@@ -697,13 +768,14 @@ class Gantry:
         return status
 
     def get_location(self) -> dict[str, float]:
-        """Return the current position of every axis in millimetres.
+        """Return the current position of every axis in its public position unit.
 
         Calls [`EdconAxis.get_current_axis_position`][applied_motion.backends.edcon_axis.EdconAxis.get_current_axis_position] for each registered
         axis and returns the results as a dict keyed by axis name.
 
         Returns:
-            Mapping of axis name → current position in mm.
+            Mapping of axis name to numeric current position. Values use each
+            axis's ``position_unit``; legacy axes without metadata use mm.
         """
         coordinates = {axis: self.axes[axis].get_current_axis_position() for axis in self.axes}
         logger.debug("Gantry.get_location: %s", coordinates)
@@ -717,6 +789,14 @@ class Gantry:
                 returns ``True`` for all axes; ``False`` if any axis is still in motion.
         """
         return all(axis.stopped() for axis in self.axes.values())
+
+    def is_homed(self) -> bool:
+        """Return whether every registered axis currently reports homed.
+
+        Returns:
+            ``True`` if all axes report homed; ``False`` if any axis does not.
+        """
+        return all(axis.is_homed() for axis in self.axes.values())
 
     def is_ready_for_motion(self) -> bool:
         """Return True when every registered axis is ready to accept a move command.

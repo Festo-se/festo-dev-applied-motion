@@ -1,38 +1,47 @@
 # FPosBAPI Examples
 
-Copy-paste ready examples for every common workflow with the FPosBAPI backend.
-All examples assume a CECC-X PLC is reachable at `192.168.10.25:1234`.
+Examples for common workflows with the FPosBAPI backend. The address shown
+below is illustrative, not a claim that a PLC is reachable there.
+
+!!! warning "Live motion"
+    Construction connects to the PLC and sends an initial `ENABLE` command;
+    these examples can also home axes and command real motion. Treat the
+    address, axis mapping, and motion values as illustrative, not commissioned
+    settings. Verify the commissioned controller, deployed axis mapping,
+    limits, target positions, and machine clearance before connecting or
+    operating hardware.
 
 ---
 
-## 1. Connect via Configuration File
+## 1. Build from configuration
 
-Config-driven approach — pass JSON config file to `Gantry.from_config`:
+Pass the configuration source and component name directly to `Gantry`. The
+constructor establishes the shared runtime internally and manages its resources:
 
-```python title="connect_from_config.py" linenums="1"
+```python title="connect_config.py" linenums="1"
 from pathlib import Path
-from collections import deque
+
 from applied_motion import Gantry
 
 # Point at your JSON config file
 CONFIG_PATH = Path("gantry-config.json")
 
-gantry = Gantry.from_config(CONFIG_PATH)
-
-print(repr(gantry))
-# Gantry(['X', 'Y', 'Z'])
+with Gantry(config=CONFIG_PATH, name="gantry_1") as gantry:
+    print(repr(gantry))
 ```
 
 The config file (`gantry-config.json`):
 
 ```json title="gantry-config.json"
 {
-    "spec_version": "3.0",
+    "spec_version": "4.0",
     "system_config": {"metadata": {}},
     "component_config": {
         "metadata": {},
         "components": {
             "gantry_1": {
+                "component_class": "gantry",
+                "component_spec_version": "3.0",
                 "backend": "fposbapi",
                 "interface": {
                     "type": "tcp/ip",
@@ -44,7 +53,6 @@ The config file (`gantry-config.json`):
                     "Y": {"name": "Y", "index": 2},
                     "Z": {"name": "Z", "index": 3}
                 },
-                "axis_order": ["X", "Y", "Z"],
                 "concurrent_axes": null
             }
         }
@@ -52,37 +60,41 @@ The config file (`gantry-config.json`):
 }
 ```
 
-If you have multiple gantries in one config file, pass the component name as the second argument:
+If the file contains multiple gantries, select one with the keyword-only
+`name` argument:
 
 ```python
-gantry = Gantry.from_config(Path("gantry-config.json"), name="gantry_2")
+with Gantry(config=Path("gantry-config.json"), name="gantry_2") as gantry:
+    print(repr(gantry))
 ```
 
 ---
 
 ## 2. Connect Manually (without a config file)
 
-For quick scripts or interactive sessions you can build the stack by hand:
+This is an internal/advanced composition example. `FPosBAPIClient`,
+`FPosBAxis`, and `Gantry` are package-root exports; `FPosBAPIGantryBackend`
+and the private `_backend` parameter are internal details, not the normal
+public API.
 
 ```python title="connect_manual.py" linenums="1"
-from applied_motion.backends.fposbapi_client import FPosBAPIClient
-from applied_motion.backends.fposbapi_axis import FPosBAxis
+from applied_motion import FPosBAxis, FPosBAPIClient, Gantry
 from applied_motion.backends.gantry_backend import FPosBAPIGantryBackend
-from applied_motion.applied_motion import Gantry
 
 # One shared TCP connection for the whole gantry
 client = FPosBAPIClient(ip="192.168.10.25", port=1234, timeout=10.0)
 
-# Axis index matches CoDeSys program: 1=X, 2=Y, 3=Z
+# Use axis indexes from the deployed CoDeSys program; these labels/indices are illustrative.
 x = FPosBAxis(name="X", index=1, client=client)
 y = FPosBAxis(name="Y", index=2, client=client)
 z = FPosBAxis(name="Z", index=3, client=client)
 
-gantry = Gantry(
+with Gantry(
     axes={"X": x, "Y": y, "Z": z},
     concurrent_axes=None,
     _backend=FPosBAPIGantryBackend(client),
-)
+) as gantry:
+    print(repr(gantry))
 ```
 
 ---
@@ -96,17 +108,16 @@ Always home the gantry before commanding absolute moves.
 from pathlib import Path
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-
-print("Homing all axes …")
-gantry.home()
-print("Homing complete.")
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    print("Homing all axes …")
+    gantry.home()
+    print("Homing complete.")
 ```
 
 You can also check whether homing has already been completed via an individual axis proxy:
 
 ```python
-from applied_motion.backends.fposbapi_axis import FPosBAxis
+from applied_motion import FPosBAxis
 
 already_homed = x.is_homed()
 if not already_homed:
@@ -125,16 +136,16 @@ from pathlib import Path
 from collections import deque
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-gantry.home()
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
 
-# Move X → 150 mm, then Y → 75 mm, then Z → 20 mm (sequentially)
-movements = deque([
-    {"X": {"position": 150.0, "velocity": 80.0}},
-    {"Y": {"position":  75.0, "velocity": 60.0}},
-    {"Z": {"position":  20.0, "velocity": 40.0}},
-])
-gantry.move_to(movements)
+    # Move X → 150 mm, then Y → 75 mm, then Z → 20 mm (sequentially)
+    movements = deque([
+        {"X": {"position": 150.0, "velocity": 80.0}},
+        {"Y": {"position":  75.0, "velocity": 60.0}},
+        {"Z": {"position":  20.0, "velocity": 40.0}},
+    ])
+    gantry.move_to(movements)
 ```
 
 ---
@@ -148,13 +159,13 @@ from pathlib import Path
 from collections import deque
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-gantry.home()
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
 
-# Advance X by 10 mm from wherever it currently is
-gantry.move_to(deque([
-    {"X": {"position": 10.0, "velocity": 30.0, "position_type": "relative"}},
-]))
+    # Advance X by 10 mm from wherever it currently is
+    gantry.move_to(deque([
+        {"X": {"position": 10.0, "velocity": 30.0, "position_type": "relative"}},
+    ]))
 ```
 
 ---
@@ -168,15 +179,15 @@ from pathlib import Path
 from collections import deque
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-gantry.home()
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
 
-# X and Y move at the same time
-movements = deque([
-    {"X": {"position": 200.0, "velocity": 100.0}},
-    {"Y": {"position":  50.0, "velocity":  80.0}},
-])
-gantry.move_to(movements, concurrent=True)
+    # X and Y move at the same time
+    movements = deque([
+        {"X": {"position": 200.0, "velocity": 100.0}},
+        {"Y": {"position":  50.0, "velocity":  80.0}},
+    ])
+    gantry.move_to(movements, concurrent=True)
 ```
 
 > **Velocity note:** `SET_PAR 103` (global speed) is written immediately before each
@@ -197,15 +208,14 @@ the gantry still batches those configured axes together.
 from pathlib import Path
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    location = gantry.get_location()
+    print(location)
+    # {'X': 150.0, 'Y': 75.0, 'Z': 20.0}
 
-location = gantry.get_location()
-print(location)
-# {'X': 150.0, 'Y': 75.0, 'Z': 20.0}
-
-# Or query a single axis directly
-x_pos = gantry.axes["X"].get_current_axis_position()
-print(f"X axis: {x_pos} mm")
+    # Or query a single axis directly
+    x_pos = gantry.axes["X"].get_current_axis_position()
+    print(f"X axis: {x_pos} mm")
 ```
 
 ---
@@ -216,7 +226,7 @@ For commands not yet wrapped by a higher-level method, call
 `FPosBAPIClient.send_command` directly:
 
 ```python title="raw_command.py" linenums="1"
-from applied_motion.backends.fposbapi_client import FPosBAPIClient
+from applied_motion import FPosBAPIClient
 
 client = FPosBAPIClient(ip="192.168.10.25", port=1234)
 
@@ -234,43 +244,41 @@ client.send_command("SET_PAR", 103, 120.0)
 
 ---
 
-## 9. Error Handling
+## 9. Live controller checks
 
-### FPosBAPI protocol errors
+`FPosBAxis.move()` returns `False` when the PLC responds with a non-`SUCCESS`
+status to `SET_PAR` or `MOVE_AXIS`. This reports the command response, not the
+physical axis state. `Gantry.move_to()` logs the nonzero result and does not
+raise `MovementError` for it. Communication and protocol exceptions during
+gantry dispatch are wrapped in `MovementError`; direct client calls raise
+`FPosBAPIClientError`. This example reads live status without provoking a PLC
+error:
 
-`FPosBAPIClientError` is raised when the PLC returns a non-`SUCCESS` status or the connection is lost:
-
-```python title="error_handling.py" linenums="1"
+```python title="live_status.py" linenums="1"
 from pathlib import Path
-from collections import deque
+
 from applied_motion import Gantry
-from applied_motion.backends.fposbapi_client import FPosBAPIClientError
-from applied_motion.applied_motion import MovementError
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-gantry.home()
-
-try:
-    gantry.move_to(deque([
-        {"X": {"position": 9999.0, "velocity": 80.0}},  # out of range
-    ]))
-except FPosBAPIClientError as exc:
-    print(f"PLC rejected the command: {exc}")
-except MovementError as exc:
-    print(f"Gantry-level move failure: {exc}")
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    print(gantry.axes["X"].get_current_axis_position())
+    print(gantry.get_status())
 ```
+
+Do not send an out-of-range request to discover how a particular PLC handles
+it; that behavior depends on the deployed controller program.
 
 ### Connection failure at startup
 
 If the TCP connection cannot be established, `FPosBAPIClient.__init__` raises `OSError`.
-`Gantry.from_config` propagates this after closing the socket cleanly:
+`Gantry(config=..., name=...)` propagates this after closing the socket cleanly:
 
 ```python
 from pathlib import Path
 from applied_motion import Gantry
 
 try:
-    gantry = Gantry.from_config(Path("gantry-config.json"))
+    with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+        pass
 except OSError as exc:
     print(f"Cannot connect to CECC-X: {exc}")
 ```
@@ -292,8 +300,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-gantry.home()
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
 ```
 
 Sample output:
@@ -319,8 +327,8 @@ from pprint import pprint
 
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-pprint(gantry.get_status())
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    pprint(gantry.get_status())
 ```
 
 ---
@@ -334,12 +342,12 @@ from pathlib import Path
 
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-gantry.home()
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    gantry.home()
 
-if gantry.supports_teach():
-    gantry.teach_pos(1)
-    gantry.teach_tray(tray_id=1, tray_pos=1)
+    if gantry.supports_teach():
+        gantry.teach_pos(1)
+        gantry.teach_tray(tray_id=1, tray_pos=1)
 ```
 
 ---
@@ -353,6 +361,6 @@ from pathlib import Path
 
 from applied_motion import Gantry
 
-gantry = Gantry.from_config(Path("gantry-config.json"))
-print(gantry.list_commands())
+with Gantry(config=Path("gantry-config.json"), name="gantry_1") as gantry:
+    print(gantry.list_commands())
 ```
