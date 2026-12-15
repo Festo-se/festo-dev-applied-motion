@@ -18,6 +18,8 @@ from unittest.mock import call, patch, MagicMock
 import pytest
 
 from applied_motion.backends.edcon_axis import EdconAxis
+from applied_motion.backends.linear_axis import LinearAxis
+from applied_motion.backends.rotary_axis import RotaryAxis
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +245,7 @@ class TestEdconAxisClose:
         axis_mock._mock_com.stop_io.assert_called_once_with()
 
 
-class TestEdconAxisTargetWindow:
+class TestLinearAxisTargetWindow:
     """The drive ends a move once the axis is inside its target window (PNU 11153, metres). Its default is wide
     (about +-0.6 mm on our drives), so a move can stop that far from the target and a smaller correction move does
     nothing. ``target_window_m`` writes a tighter window at construction; the drive loses it on a power cycle."""
@@ -264,7 +266,7 @@ class TestEdconAxisTargetWindow:
 
         def _make(**kwargs):
             mock_com.reset_mock()
-            return EdconAxis(name="X", ip="127.0.0.9", **kwargs)
+            return LinearAxis(name="X", ip="127.0.0.9", **kwargs)
 
         return _make
 
@@ -290,5 +292,13 @@ class TestEdconAxisTargetWindow:
     def test_invalid_target_window_rejected_before_connecting(self, make_axis, bad):
         with patch("applied_motion.backends.edcon_axis.ComModbus") as mock_cls:
             with pytest.raises(ValueError, match="target_window_m"):
-                EdconAxis(name="X", ip="127.0.0.9", target_window_m=bad)
+                LinearAxis(name="X", ip="127.0.0.9", target_window_m=bad)
+        mock_cls.assert_not_called()
+
+    @pytest.mark.parametrize("axis_class", [EdconAxis, RotaryAxis])
+    def test_only_linear_axis_takes_target_window(self, axis_class):
+        """The window is in the drive's position unit: metres on a linear drive, revolutions on a rotary one."""
+        with patch("applied_motion.backends.edcon_axis.ComModbus") as mock_cls:
+            with pytest.raises(TypeError, match="target_window_m"):
+                axis_class(name="X", ip="127.0.0.9", target_window_m=5e-5)
         mock_cls.assert_not_called()

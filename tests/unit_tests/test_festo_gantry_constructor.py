@@ -323,6 +323,16 @@ def test_provider_rejects_invalid_target_window(patched_edcon_axis, bad):
     mock_cls.assert_not_called()
 
 
+def test_provider_rejects_target_window_on_rotary_axis(patched_edcon_axis):
+    mock_cls, _ = patched_edcon_axis
+    config = copy.deepcopy(_MODBUS_CONFIG)
+    config["component_config"]["components"]["gantry_1"]["axes"]["X"].update(type="rotary", target_window_m=5e-5)
+
+    with pytest.raises(ValueError, match="'target_window_m' is only supported on linear axes"):
+        Gantry(config=config)
+    mock_cls.assert_not_called()
+
+
 def test_fposbapi_provider_rejects_invalid_interface_and_axis_data(patched_fposbapi_client):
     missing_interface_ip = copy.deepcopy(_FPOSBAPI_CONFIG)
     missing_interface_ip["component_config"]["components"]["gantry_1"]["interface"].pop("ip")
