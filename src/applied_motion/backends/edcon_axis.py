@@ -36,12 +36,43 @@ from applied_motion.backends import edcon_mailbox
 
 logger = logging.getLogger(__name__)
 
-# After a timed-out move is stopped, wait this long for the position_task thread to exit. stop_motion_task() has
-# already waited for standstill, so the thread only has to notice; the wait must not scale with the move timeout.
+# ---------------------------------------------------------------------------------------------------------------------
+# Module constants
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Seconds to wait for the move thread to exit after a timed-out move is stopped. stop_motion_task() has already
+# waited for standstill, so the thread only has to notice; the wait must not scale with the move timeout.
+# Used by: EdconAxis.move
 _STOP_JOIN_TIMEOUT_S = 1.0
 
-
+# Keys allowed in a per-move ``profile`` mapping: acceleration / deceleration overrides, each a percentage in
+# (0, 100] of the drive's configured maximum.
+# Used by: _validated_profile (called from EdconAxis.move)
 _PROFILE_KEYS = ("acc_pct", "dec_pct")
+
+# Drive parameter numbers (PNUs): the CMMT drive's numeric IDs for its parameters, read/written through the
+# parameter mailbox. Each comment gives the parameter's name, its P1.x.y.z ID, data type and unit.
+
+# torqueActDrive (P1.151.0, REAL, N m): actual torque of the motor.
+# Used by: EdconAxis.read_torque
+TORQUE_ACT_PNU = 11070
+
+# trxWindow, target position window (P1.469.0.0, REAL, metres). The drive reports "target position reached"
+# (ZSW1 bit 10), which ends a blocking position_task, once the axis is within this distance of the target.
+# Used by: EdconAxis._configure_target_window (writes it, then reads it back to check)
+_PNU_TARGET_WINDOW = 11153
+
+# Drive parameter (PNU) reference — useful when extending move()/limit handling:
+#   working stroke: P1.1196.0.0, PNU 11298.0
+#   negative limit position: P1.4629.0.0, PNU 11584.0
+#   positive limit position: P1.4630.0.0, PNU 11585.0
+#   Parameters with units m or mm in FAS Config sets
+#   Max Search Stroke in positive direction: P1.8412.0.0, PNU 11730.0
+#   Max Search Stroke in negative direction: P1.8413.0.0, PNU 11731.0
+#   Axis zero point offset: P1.8416.0.0, PNU 11734.0
+#   Offset position relative: P1.102222.0.0, PNU 13072.0
+#   Limit value remaining distance: P1.4685.0.0, PNU 11627.0
+# TODO: INDICATE WHICH FIRMWARE VERSION THIS IS SUPPORTEDBY (DEPENDENT ON EDCON)
 
 
 def _validated_profile(profile: object) -> dict[str, float]:
@@ -69,26 +100,6 @@ def _validated_profile(profile: object) -> dict[str, float]:
             raise ValueError(f"profile {key!r} must be a percentage in (0, 100], got {value!r}")
         overrides[key] = float(value)
     return overrides
-
-
-# torqueActDrive (P1.151.0, REAL, N m): actual torque of the motor, read through the parameter mailbox
-TORQUE_ACT_PNU = 11070
-
-# Drive parameter (PNU) reference — useful when extending move()/limit handling:
-#   working stroke: P1.1196.0.0, PNU 11298.0
-#   negative limit position: P1.4629.0.0, PNU 11584.0
-#   positive limit position: P1.4630.0.0, PNU 11585.0
-#   Parameters with units m or mm in FAS Config sets
-#   Max Search Stroke in positive direction: P1.8412.0.0, PNU 11730.0
-#   Max Search Stroke in negative direction: P1.8413.0.0, PNU 11731.0
-#   Axis zero point offset: P1.8416.0.0, PNU 11734.0
-#   Offset position relative: P1.102222.0.0, PNU 13072.0
-#   Limit value remaining distance: P1.4685.0.0, PNU 11627.0
-# TODO: INDICATE WHICH FIRMWARE VERSION THIS IS SUPPORTEDBY (DEPENDENT ON EDCON)
-
-# Target position window: P1.469.0.0, PNU 11153 (trxWindow, REAL, metres). The drive reports "target position
-# reached" (ZSW1 bit 10), which ends a blocking position_task, once the axis is within this distance of the target.
-_PNU_TARGET_WINDOW = 11153
 
 
 # TODO: Process Data communnication failed error on exiting a running program where drive is connected
