@@ -187,6 +187,8 @@ def _validate_modbus_axes(axes_cfg: Mapping[str, Any]) -> None:
             isinstance(target_window_m, bool) or not isinstance(target_window_m, (int, float)) or target_window_m <= 0
         ):
             raise ValueError(f"Modbus axis {axis_name!r} field 'target_window_m' must be a positive number or null")
+        if target_window_m is not None and axis_cfg.get("type", "linear") != "linear":
+            raise ValueError(f"Modbus axis {axis_name!r} field 'target_window_m' is only supported on linear axes")
 
 
 def _validate_fposbapi_component(component: Mapping[str, Any], axes_cfg: Mapping[str, Any]) -> None:

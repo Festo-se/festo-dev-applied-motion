@@ -57,11 +57,6 @@ _PROFILE_KEYS = ("acc_pct", "dec_pct")
 # Used by: EdconAxis.read_torque
 TORQUE_ACT_PNU = 11070
 
-# trxWindow, target position window (P1.469.0.0, REAL, metres). The drive reports "target position reached"
-# (ZSW1 bit 10), which ends a blocking position_task, once the axis is within this distance of the target.
-# Used by: EdconAxis._configure_target_window (writes it, then reads it back to check)
-_PNU_TARGET_WINDOW = 11153
-
 # Drive parameter (PNU) reference — useful when extending move()/limit handling:
 #   working stroke: P1.1196.0.0, PNU 11298.0
 #   negative limit position: P1.4629.0.0, PNU 11584.0
@@ -148,7 +143,6 @@ class EdconAxis(MotionHandler):
         run_referencing: bool = False,
         max_position: float = inf,
         min_position: float = -inf,
-        target_window_m: float | None = None,
     ) -> None:
         """Initialise the axis and establish a Modbus connection.
 
@@ -172,19 +166,7 @@ class EdconAxis(MotionHandler):
                 traversing toward the actual endstop is interrupted because the interia of
                 the motion causes the drive to overshoot the limit position, throwing an error
                 and interrupting the power stage on state.
-            target_window_m: Optional target position window in metres, written to the
-                drive (PNU 11153) during construction. A move ends when the axis is within
-                this distance of its target, so the window bounds the final position error.
-                The drive does not store the value across a power cycle, so it is written on
-                every construction. ``None`` (default) leaves the drive's value unchanged.
-
-        Raises:
-            ValueError: If ``target_window_m`` is given and is not a positive number.
         """
-        if target_window_m is not None and (
-            isinstance(target_window_m, bool) or not isinstance(target_window_m, (int, float)) or target_window_m <= 0
-        ):
-            raise ValueError(f"target_window_m must be a positive number of metres, got {target_window_m!r}")
         self.name = name
         self.ip = ip
         self._closed = False
@@ -245,8 +227,7 @@ class EdconAxis(MotionHandler):
                 self.max_position,
             )
 
-            if target_window_m is not None:
-                self._configure_target_window(float(target_window_m))
+            self._configure_axis_specific_parameters()
 
             if self.fault_present():
                 logger.warning("Axis '%s': fault present on init", self.name)
@@ -269,6 +250,9 @@ class EdconAxis(MotionHandler):
     def _read_axis_specific_configuration(self) -> None:
         """Load coordinate-specific drive state before enabling the power stage."""
 
+    def _configure_axis_specific_parameters(self) -> None:
+        """Write coordinate-specific drive parameters after the limits are loaded, before enabling the power stage."""
+
     def _get_drive_position_bounds(self) -> tuple[int, int]:
         """Return the drive position bounds in raw EDCON units."""
         return self._neg_sw_limit, self._pos_sw_limit
@@ -284,30 +268,6 @@ class EdconAxis(MotionHandler):
     def _drive_position_bound_to_axis_unit(self, position: int | float) -> float:
         """Convert a PNU position bound from drive units to the public axis unit."""
         return self._valid_position(position, self.input_pos_unit, invert=True)
-
-    def _configure_target_window(self, target_window_m: float) -> None:
-        """Write the target position window (PNU 11153), read it back and log both values.
-
-        Args:
-            target_window_m: Target position window in metres.
-        """
-        written = self.com.write_pnu(_PNU_TARGET_WINDOW, value=target_window_m)
-        read_back = self.com.read_pnu(_PNU_TARGET_WINDOW)
-        logger.info(
-            "Axis '%s': target window (PNU %s) set to %s m, read back %s m",
-            self.name,
-            _PNU_TARGET_WINDOW,
-            target_window_m,
-            read_back,
-        )
-        if not written or read_back is None or abs(read_back - target_window_m) > 1e-9:
-            logger.warning(
-                "Axis '%s': target window not applied (write ok=%s, requested %s m, read back %s m)",
-                self.name,
-                written,
-                target_window_m,
-                read_back,
-            )
 
     def close(self) -> None:
         """Disable the power stage and release this axis's Modbus I/O.
