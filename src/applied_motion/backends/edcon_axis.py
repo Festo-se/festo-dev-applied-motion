@@ -24,8 +24,9 @@ with the FPosBAPI backend instead.
 
 import logging
 from collections.abc import Callable, Mapping
+from functools import wraps
 from math import inf, isnan
-from typing import cast
+from typing import TypeVar, cast
 
 from threading import Thread
 
@@ -47,8 +48,12 @@ _STOP_JOIN_TIMEOUT_S = 1.0
 
 # Keys allowed in a per-move ``profile`` mapping: acceleration / deceleration overrides, each a percentage in
 # (0, 100] of the drive's configured maximum.
-# Used by: _validated_profile (called from EdconAxis.move)
+# Used by: _validated_profile (called from _with_profile, the decorator on EdconAxis.move)
 _PROFILE_KEYS = ("acc_pct", "dec_pct")
+
+# Type of an axis ``move`` method, so that _with_profile keeps its signature for type checkers.
+# Used by: _with_profile
+_MoveMethod = TypeVar("_MoveMethod", bound=Callable[..., bool])
 
 # Drive parameter numbers (PNUs): the CMMT drive's numeric IDs for its parameters, read/written through the
 # parameter mailbox. Each comment gives the parameter's name, its P1.x.y.z ID, data type and unit.
@@ -95,6 +100,45 @@ def _validated_profile(profile: object) -> dict[str, float]:
             raise ValueError(f"profile {key!r} must be a percentage in (0, 100], got {value!r}")
         overrides[key] = float(value)
     return overrides
+
+
+def _with_profile(move: _MoveMethod) -> _MoveMethod:
+    """Give an axis ``move`` method the optional per-move ``profile`` keyword argument.
+
+    If the call has a ``profile``, it is validated before any motion, its ``acc_pct`` / ``dec_pct`` overrides are
+    written to the axis's ``over_acc`` / ``over_dec`` (which go to the drive with the position task), and the
+    previous values are restored afterwards, also when the move fails or raises. Without a ``profile`` the move
+    runs unchanged.
+
+    A subclass that overrides ``move`` must apply this decorator again to keep ``profile`` support.
+
+    Args:
+        move: The axis's ``move(position, velocity, timeout=None, **kwargs)`` method.
+
+    Returns:
+        The wrapped method, with the same name, docstring and signature.
+    """
+
+    @wraps(move)
+    def move_with_profile(
+        self: "EdconAxis", position: int | float, velocity: int | float, timeout: int | None = None, **kwargs
+    ) -> bool:
+        profile = kwargs.pop("profile", None)
+        if profile is None:
+            return move(self, position, velocity, timeout, **kwargs)
+        overrides = _validated_profile(profile)
+        saved_acc, saved_dec = self.over_acc, self.over_dec
+        try:
+            if "acc_pct" in overrides:
+                self.over_acc = overrides["acc_pct"]
+            if "dec_pct" in overrides:
+                self.over_dec = overrides["dec_pct"]
+            logger.debug("Axis '%s': move profile acc=%s%% dec=%s%%", self.name, self.over_acc, self.over_dec)
+            return move(self, position, velocity, timeout, **kwargs)
+        finally:
+            self.over_acc, self.over_dec = saved_acc, saved_dec
+
+    return cast(_MoveMethod, move_with_profile)
 
 
 # TODO: Process Data communnication failed error on exiting a running program where drive is connected
@@ -515,6 +559,7 @@ class EdconAxis(MotionHandler):
             # Convert clamped absolute target back to a relative delta
             return clamped_target - current
 
+    @_with_profile
     def move(self, position: int | float, velocity: int | float, timeout: int | None = None, **kwargs) -> bool:
         """Move the axis to a specified position with a given velocity.
 
@@ -542,9 +587,6 @@ class EdconAxis(MotionHandler):
         Raises:
             ValueError: If ``profile`` is malformed (checked before any motion).
         """
-        profile = kwargs.pop("profile", None)
-        if profile is not None:
-            return self._move_with_profile(_validated_profile(profile), position, velocity, timeout, **kwargs)
         # TODO: check valid move parameters against internal set values
         # e.g. Position limit, velocity limit, acceleration limit, etc.
         # if not valid, raise exception
@@ -651,41 +693,6 @@ class EdconAxis(MotionHandler):
 
         logger.info("Axis '%s': motion task complete, result=%s", self.name, result)
         return result
-
-    def _move_with_profile(
-        self,
-        overrides: Mapping[str, float],
-        position: int | float,
-        velocity: int | float,
-        timeout: int | None,
-        **kwargs,
-    ) -> bool:
-        """Run [`move`][applied_motion.backends.edcon_axis.EdconAxis.move] with acceleration / deceleration overrides.
-
-        The overrides are written into the telegram before the move and go to
-        the drive with the position task; the previous values are restored
-        afterwards, also when the move fails or raises.
-
-        Args:
-            overrides: Validated ``acc_pct`` / ``dec_pct`` percentages.
-            position: Target position in the axis's native unit.
-            velocity: Move velocity in the axis's native unit per second.
-            timeout: Optional move time limit in seconds.
-            **kwargs: Remaining ``move`` keyword arguments.
-
-        Returns:
-            The result of the move.
-        """
-        saved_acc, saved_dec = self.over_acc, self.over_dec
-        try:
-            if "acc_pct" in overrides:
-                self.over_acc = overrides["acc_pct"]
-            if "dec_pct" in overrides:
-                self.over_dec = overrides["dec_pct"]
-            logger.debug("Axis '%s': move profile acc=%s%% dec=%s%%", self.name, self.over_acc, self.over_dec)
-            return self.move(position, velocity, timeout, **kwargs)
-        finally:
-            self.over_acc, self.over_dec = saved_acc, saved_dec
 
     def _to_drive_units(
         self, clamped_position: int | float, position: int | float, velocity: int | float
