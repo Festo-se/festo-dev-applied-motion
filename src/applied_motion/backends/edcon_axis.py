@@ -525,10 +525,12 @@ class EdconAxis(MotionHandler):
         listeners.append(listener)
 
     def remove_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
-        """Stop calling a listener added with :meth:`add_io_listener` (no-op if it is not registered).
+        """Stop calling an I/O listener (no-op if it is not registered).
+
+        Counterpart of [`add_io_listener`][applied_motion.backends.edcon_axis.EdconAxis.add_io_listener].
 
         Args:
-            listener: The callable passed to :meth:`add_io_listener`.
+            listener: The callable that was passed to `add_io_listener`.
         """
         listeners = getattr(self, "_io_listeners", None)
         if listeners is not None and listener in listeners:
