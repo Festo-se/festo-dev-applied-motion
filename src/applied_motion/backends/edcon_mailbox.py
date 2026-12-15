@@ -14,8 +14,6 @@ the whole transaction and poll Exec until it reports done or an error, or ``time
 only takes ``com.lock`` per request, so it keeps running between the requests of a mailbox transaction.
 """
 
-from __future__ import annotations
-
 import logging
 import threading
 import time
