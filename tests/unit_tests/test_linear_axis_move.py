@@ -1,14 +1,23 @@
-"""Unit tests for EdconAxis.move(), EdconAxis.home(), and internal
+"""Unit tests for LinearAxis.move(), LinearAxis.home(), and internal
 unit-conversion helpers.
 
-No hardware or network connection required.  ``EdconAxis`` instances are
+These tests are for linear axes: positions in mm, velocities in mm/s, and a
+drive working in 1 um position and 1 mm/s velocity units. Rotary unit handling
+(degrees, revolutions, modulo) is tested in ``test_rotary_axis.py``.
+
+``move()`` and ``home()`` are defined on ``EdconAxis`` and RotaryAxis currently
+inherits them unchanged, so the tests here that don't depend on units (timeout
+path, power stage, fault lookup, profile, homing) also cover the code
+RotaryAxis runs.
+
+No hardware or network connection required.  ``LinearAxis`` instances are
 constructed via ``object.__new__`` to bypass the hardware-dependent
 ``__init__``, and only the attributes actually read by each method under
 test are populated.
 
 Coverage areas
 --------------
-* ``EdconAxis.move()``
+* ``LinearAxis.move()``
 
   - Normal path: position and velocity are validated, overshoot is
     clamped, and the result of ``position_task`` is returned.
@@ -20,7 +29,7 @@ Coverage areas
     alive after the join.  The thread's return value is captured via a
     result box and returned correctly.
 
-* ``EdconAxis.home()``
+* ``LinearAxis.home()``
 
   - ``acknowledge_faults``, ``enable_powerstage``, and
     ``referencing_task`` are all called in the correct order.
@@ -34,11 +43,11 @@ import pytest
 from edcon.profidrive.telegram111 import Telegram111
 
 from applied_motion.applied_motion import MovementError
-from applied_motion.backends.edcon_axis import EdconAxis
+from applied_motion.backends.linear_axis import LinearAxis
 
 
 # ---------------------------------------------------------------------------
-# Helper — bare EdconAxis configured for move() tests
+# Helper — bare LinearAxis configured for move() tests
 # ---------------------------------------------------------------------------
 
 
@@ -48,8 +57,8 @@ def _make_move_axis(
     current_pos: int = 0,
     system_pos_power: int = -6,
     system_vel_power: int = -3,
-) -> EdconAxis:
-    """Return a bare EdconAxis pre-loaded with only the state that
+) -> LinearAxis:
+    """Return a bare LinearAxis pre-loaded with only the state that
     ``move()`` and ``home()`` need.
 
     Defaults mirror the conftest fixture:
@@ -62,7 +71,7 @@ def _make_move_axis(
     ``com.read_pnu`` returns the scale exponents used by the unit
     converters.
     """
-    axis = object.__new__(EdconAxis)
+    axis = object.__new__(LinearAxis)
     axis.name = "TEST"
     axis._neg_sw_limit = neg_limit
     axis._pos_sw_limit = pos_limit
@@ -98,12 +107,12 @@ def _make_move_axis(
 
 
 # ---------------------------------------------------------------------------
-# EdconAxis.move() — normal (no-timeout) path
+# LinearAxis.move() — normal (no-timeout) path
 # ---------------------------------------------------------------------------
 
 
-class TestEdconAxisMoveNoTimeout:
-    """Tests for the non-timeout code path in ``EdconAxis.move()``."""
+class TestLinearAxisMoveNoTimeout:
+    """Tests for the non-timeout code path in ``LinearAxis.move()``."""
 
     def test_returns_position_task_result(self):
         axis = _make_move_axis()
@@ -190,7 +199,7 @@ class TestEdconAxisMoveNoTimeout:
         axis.stop_motion_task.assert_not_called()
 
 
-class TestEdconAxisMoveConversionError:
+class TestLinearAxisMoveConversionError:
     """A position or velocity that cannot be converted to drive units must fail the move before any motion. The
     old fallback moved the axis to -5 drive units (-5 um, i.e. next to zero) at 5 drive units (5 mm/s) instead."""
 
@@ -216,7 +225,7 @@ class TestEdconAxisMoveConversionError:
         axis.position_task.assert_not_called()
 
 
-class TestEdconAxisMoveDriveUnits:
+class TestLinearAxisMoveDriveUnits:
     """Positions are rounded to the nearest drive unit (1 um here) instead of truncated, and a velocity below one
     drive unit (1 mm/s here), which truncation turned into a setpoint of 0, is rejected before any motion."""
 
@@ -266,12 +275,12 @@ class TestEdconAxisMoveDriveUnits:
         axis.position_task.assert_not_called()
 
 # ---------------------------------------------------------------------------
-# EdconAxis.move() — timeout path
+# LinearAxis.move() — timeout path
 # ---------------------------------------------------------------------------
 
 
-class TestEdconAxisMoveWithTimeout:
-    """Tests for the timeout code path in ``EdconAxis.move()``."""
+class TestLinearAxisMoveWithTimeout:
+    """Tests for the timeout code path in ``LinearAxis.move()``."""
 
     def test_stop_motion_task_called_after_timeout(self):
         """When a timeout is provided and the move thread does not finish
@@ -332,7 +341,7 @@ class TestEdconAxisMoveWithTimeout:
         assert result is False
 
 
-class TestEdconAxisMoveTimeoutThread:
+class TestLinearAxisMoveTimeoutThread:
     """After a timed-out move is stopped, ``move()`` waits a bounded time (1 s) for the ``position_task`` thread,
     not a second full ``timeout``: a stuck drive otherwise makes every timed move take twice its timeout. The thread
     is a daemon so a ``position_task`` that never returns cannot keep the process from exiting."""
@@ -362,16 +371,16 @@ class TestEdconAxisMoveTimeoutThread:
 
 
 # ---------------------------------------------------------------------------
-# EdconAxis.home()
+# LinearAxis.home()
 # ---------------------------------------------------------------------------
 
 
-class TestEdconAxisHome:
+class TestLinearAxisHome:
     """Verify the homing sequence calls the correct MotionHandler methods
     in the required order."""
 
-    def _make_home_axis(self) -> EdconAxis:
-        axis = object.__new__(EdconAxis)
+    def _make_home_axis(self) -> LinearAxis:
+        axis = object.__new__(LinearAxis)
         axis.name = "TEST"
         axis.acknowledge_faults = MagicMock()
         axis.enable_powerstage = MagicMock()
@@ -427,11 +436,11 @@ class TestEdconAxisHome:
 
 
 # ---------------------------------------------------------------------------
-# EdconAxis.move() — fault reason lookup
+# LinearAxis.move() — fault reason lookup
 # ---------------------------------------------------------------------------
 
 
-class TestEdconAxisMoveFaultLookup:
+class TestLinearAxisMoveFaultLookup:
     """``fault_string()`` is edcon's ``await_fault_code()``, which polls until a non-zero fault code appears and
     gives up after 0.5 s. ``move()`` must only call it when a fault code is present, or every fault-free move
     waits the full 0.5 s before the drive is commanded."""
@@ -451,11 +460,11 @@ class TestEdconAxisMoveFaultLookup:
 
 
 # ---------------------------------------------------------------------------
-# EdconAxis.move() — fault acknowledge and power-stage enable
+# LinearAxis.move() — fault acknowledge and power-stage enable
 # ---------------------------------------------------------------------------
 
 
-class TestEdconAxisMovePowerStage:
+class TestLinearAxisMovePowerStage:
     """``acknowledge_faults()`` and ``enable_powerstage()`` each pulse a control bit with 0.1 s pauses, and
     ``enable_powerstage()`` switches the power stage off for 0.1 s even when it is already on. ``move()`` must
     call them only when the drive needs it: a fault is present, or the drive is not ready for motion."""
@@ -494,16 +503,16 @@ class TestEdconAxisMovePowerStage:
 
 
 # ---------------------------------------------------------------------------
-# EdconAxis.move(profile=...) — per-move acceleration / deceleration overrides
+# LinearAxis.move(profile=...) — per-move acceleration / deceleration overrides
 # ---------------------------------------------------------------------------
 
 
-class TestEdconAxisMoveProfile:
+class TestLinearAxisMoveProfile:
     """``profile={"acc_pct": ..., "dec_pct": ...}`` lowers the drive's acceleration / deceleration for one move
     (gentler start and landing, less overshoot and ringing). The overrides go to the drive with the position task
     and are restored afterwards, so the next move without a profile runs at the previous values."""
 
-    def _make_profile_axis(self) -> EdconAxis:
+    def _make_profile_axis(self) -> LinearAxis:
         axis = _make_move_axis()
         axis.telegram = Telegram111()
         axis.over_acc = 100.0
@@ -551,17 +560,17 @@ class TestEdconAxisMoveProfile:
 
 
 # ---------------------------------------------------------------------------
-# EdconAxis.home(rehome_if_referenced=...) — skip the referencing run when already referenced
+# LinearAxis.home(rehome_if_referenced=...) — skip the referencing run when already referenced
 # ---------------------------------------------------------------------------
 
 
-class TestEdconAxisHomeForce:
+class TestLinearAxisHomeForce:
     """``home(rehome_if_referenced=False)`` is the recovery call after an emergency stop: acknowledge faults and re-enable the
     power stage, but do not drive an axis that still has a valid reference back to its reference switch.
     ``home()`` / ``home(rehome_if_referenced=True)`` keep re-referencing every time."""
 
-    def _make_home_axis(self, referenced: bool) -> EdconAxis:
-        axis = object.__new__(EdconAxis)
+    def _make_home_axis(self, referenced: bool) -> LinearAxis:
+        axis = object.__new__(LinearAxis)
         axis.name = "TEST"
         axis.acknowledge_faults = MagicMock()
         axis.enable_powerstage = MagicMock(return_value=True)
