@@ -99,6 +99,7 @@ nav:
       - "festo-edcon / Modbus": "examples/edcon.md"
       - "RotaryAxis": "examples/rotary-axis.md"
       - "Motion Profile (acc / dec)": "examples/motion-profile.md"
+      - "Torque Reads": "examples/torque.md"
   - Festo Resources:
       - "CMMT Product Page":
           "https://www.festo.com/us/en/p/servo-drive-for-synchronous\
