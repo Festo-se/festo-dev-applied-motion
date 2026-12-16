@@ -34,6 +34,8 @@ def _prepare_drive(mocker, *, pnu_values=None, current_position=0, referencing_e
     mocker.patch.object(MotionHandler, "acknowledge_faults", return_value=True)
     mocker.patch.object(MotionHandler, "configure_software_limit_switch")
     mocker.patch.object(MotionHandler, "fault_present", return_value=False)
+    # move() checks the live drive state before enabling the power stage; this test drive has no process data.
+    mocker.patch.object(MotionHandler, "ready_for_motion", return_value=True)
     mocker.patch.object(MotionHandler, "fault_string", return_value="OK")
     mocker.patch.object(MotionHandler, "current_fault_code", return_value=0)
     enable = mocker.patch.object(MotionHandler, "enable_powerstage", return_value=True)
