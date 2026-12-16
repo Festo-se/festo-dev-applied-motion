@@ -494,7 +494,7 @@ class EdconAxis(MotionHandler):
         value = self.com.read_pnu(TORQUE_ACT_PNU)
         return None if value is None else float(value)
 
-    def add_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
+    def _add_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
         """Call ``listener(in_data, out_data)`` after every cyclic I/O exchange with the drive (about every 10 ms).
 
         ``in_data`` / ``out_data`` are the raw 56-byte process data blocks of that cycle (telegram 111 in bytes
@@ -528,13 +528,13 @@ class EdconAxis(MotionHandler):
                 io_thread.perform_io = perform_io_with_listeners
         listeners.append(listener)
 
-    def remove_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
+    def _remove_io_listener(self, listener: Callable[[bytes, bytes], None]) -> None:
         """Stop calling an I/O listener (no-op if it is not registered).
 
-        Counterpart of [`add_io_listener`][applied_motion.backends.edcon_axis.EdconAxis.add_io_listener].
+        Counterpart of `_add_io_listener`.
 
         Args:
-            listener: The callable that was passed to `add_io_listener`.
+            listener: The callable that was passed to `_add_io_listener`.
         """
         listeners = getattr(self, "_io_listeners", None)
         if listeners is not None and listener in listeners:

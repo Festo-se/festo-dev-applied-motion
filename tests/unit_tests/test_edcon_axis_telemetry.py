@@ -29,7 +29,7 @@ class TestIoListeners:
         order = []
         com.perform_io = MagicMock(side_effect=lambda: order.append("io"))
         com.in_data, com.out_data = b"\x01" * 56, b"\x02" * 56
-        axis_mock.add_io_listener(lambda i, o: order.append(("listener", i[0], o[0])))
+        axis_mock._add_io_listener(lambda i, o: order.append(("listener", i[0], o[0])))
         _cycle(axis_mock)
         _cycle(axis_mock)
         assert order == ["io", ("listener", 1, 2), "io", ("listener", 1, 2)]
@@ -38,8 +38,8 @@ class TestIoListeners:
         com = axis_mock._mock_com
         com.perform_io = MagicMock()
         good = MagicMock()
-        axis_mock.add_io_listener(MagicMock(side_effect=RuntimeError("boom")))
-        axis_mock.add_io_listener(good)
+        axis_mock._add_io_listener(MagicMock(side_effect=RuntimeError("boom")))
+        axis_mock._add_io_listener(good)
         _cycle(axis_mock)  # must not raise: edcon would stop the I/O thread
         _cycle(axis_mock)
         assert good.call_count == 2
@@ -48,8 +48,8 @@ class TestIoListeners:
     def test_remove_listener(self, axis_mock):
         axis_mock._mock_com.perform_io = MagicMock()
         listener = MagicMock()
-        axis_mock.add_io_listener(listener)
-        axis_mock.remove_io_listener(listener)
+        axis_mock._add_io_listener(listener)
+        axis_mock._remove_io_listener(listener)
         _cycle(axis_mock)
         listener.assert_not_called()
 
@@ -57,6 +57,6 @@ class TestIoListeners:
         com = axis_mock._mock_com
         com.perform_io = MagicMock()
         listener = MagicMock()
-        axis_mock.add_io_listener(listener)
+        axis_mock._add_io_listener(listener)
         com.perform_io()  # what a new IOThread from start_io() would call
         listener.assert_called_once()
