@@ -74,14 +74,19 @@ def _build_modbus_gantry(
     try:
         for axis_name, axis_config in axes_cfg.items():
             axis_type = axis_config.get("type", "linear")
-            axis_class = LinearAxis if axis_type == "linear" else RotaryAxis
-            axis = axis_class(
-                name=axis_config["name"],
-                ip=axis_config["ip"],
-                run_referencing=axis_config.get("run_referencing", True),
-                min_position=axis_config.get("min_position", -inf),
-                max_position=axis_config.get("max_position", inf),
-            )
+            axis_kwargs: dict[str, Any] = {
+                "name": axis_config["name"],
+                "ip": axis_config["ip"],
+                "run_referencing": axis_config.get("run_referencing", True),
+                "min_position": axis_config.get("min_position", -inf),
+                "max_position": axis_config.get("max_position", inf),
+            }
+            axis: EdconAxis
+            if axis_type == "linear":
+                # The target window is in metres, so only linear axes take it.
+                axis = LinearAxis(**axis_kwargs, target_window_m=axis_config.get("target_window_m"))
+            else:
+                axis = RotaryAxis(**axis_kwargs)
             axes[axis_name] = axis
             owned_axes.append(axis)
     except Exception:

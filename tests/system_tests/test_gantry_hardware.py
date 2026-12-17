@@ -201,9 +201,9 @@ def test_fposbapi_sys_status_responds(gantry_fposbapi):
 
 @pytest.mark.hardware
 def test_fposbapi_is_homed_responds(gantry_fposbapi):
-    """IS_HOME should return a SUCCESS response and expose the homed state."""
-    response = _client_from_fposbapi_gantry(gantry_fposbapi).send_command("IS_HOME")
-    assert "SUCCESS" in response[-1], f"Unexpected IS_HOME response: {response!r}"
+    """IS_HOMED should return a SUCCESS response and expose the homed state."""
+    response = _client_from_fposbapi_gantry(gantry_fposbapi).send_command("IS_HOMED")
+    assert "SUCCESS" in response[-1], f"Unexpected IS_HOMED response: {response!r}"
 
 
 @pytest.mark.hardware
@@ -755,7 +755,7 @@ def test_fposbapi_xyz_forward_and_back_cycle(gantry_fposbapi):
 # ---------------------------------------------------------------------------
 
 # Commands that must be present regardless of firmware version
-_REQUIRED_COMMANDS = {"HOME", "MOVE_AXIS", "ROB_POS", "IS_HOME", "IS_ENBL", "IS_ERROR"}
+_REQUIRED_COMMANDS = {"HOME", "MOVE_AXIS", "ROB_POS", "IS_HOMED", "IS_ENBL", "IS_ERROR"}
 
 
 @pytest.mark.hardware

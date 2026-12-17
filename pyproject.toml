@@ -89,10 +89,6 @@ include = ["src"]
 exclude = ["tests"]
 
 [tool.ruff]
-line-length = 120
-indent-width = 4
-target-version = "py310"
-src = ["src", "examples"]
 exclude = [
     "**/.git",
     "**/__pycache__",
@@ -101,7 +97,12 @@ exclude = [
     "**/.pytest_cache",
     "**/tests",
     "**/pyproject.toml",
+    "**.md",
 ]
+line-length = 120
+indent-width = 4
+target-version = "py310"
+src = ["src", "examples"]
 fix = true
 show-fixes = true
 

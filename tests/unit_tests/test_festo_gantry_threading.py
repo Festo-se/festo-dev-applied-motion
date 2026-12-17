@@ -388,6 +388,63 @@ class TestMoveToRegressions:
 
         with patch.object(g, "_move_dispatch", return_value=(0, 1)):
             with caplog.at_level(logging.WARNING):
-                g.move_to(movements, concurrent=True)
+                with pytest.raises(MovementError):
+                    g.move_to(movements, concurrent=True)
 
         assert "completed with failures" in caplog.text
+
+
+class TestMoveToRaisesOnFailedAxis:
+    """A failed axis move (``axis.move()`` returns ``False``, e.g. a position task that was rejected or timed out)
+    must stop ``move_to``: the current batch finishes, later batches are not dispatched, and ``MovementError``
+    names every failed axis. Otherwise a Z descent runs after an X/Y move that never arrived."""
+
+    def test_failed_move_raises_naming_the_axis(self):
+        axis_x = _make_stub_axis("X")
+        axis_x.move = MagicMock(return_value=False)
+        g = Gantry(axes={"X": axis_x})
+
+        with pytest.raises(MovementError, match="X"):
+            g.move_to(deque([{"X": {"position": 10, "velocity": 20}}]))
+
+    def test_later_batches_not_dispatched_after_failure(self):
+        axis_x = _make_stub_axis("X")
+        axis_z = _make_stub_axis("Z")
+        axis_x.move = MagicMock(return_value=False)
+        axis_z.move = MagicMock(return_value=True)
+        g = Gantry(axes={"X": axis_x, "Z": axis_z})
+
+        with pytest.raises(MovementError):
+            g.move_to(deque([{"X": {"position": 10, "velocity": 20}}, {"Z": {"position": 50, "velocity": 20}}]))
+
+        axis_x.move.assert_called_once()
+        axis_z.move.assert_not_called()
+
+    def test_concurrent_batch_finishes_and_names_every_failed_axis(self):
+        axis_x = _make_stub_axis("X")
+        axis_y = _make_stub_axis("Y")
+        axis_x.move = MagicMock(return_value=False)
+        axis_y.move = MagicMock(return_value=False)
+        g = Gantry(axes={"X": axis_x, "Y": axis_y})
+
+        with pytest.raises(MovementError) as exc_info:
+            g.move_to(
+                deque([{"X": {"position": 10, "velocity": 20}}, {"Y": {"position": 20, "velocity": 30}}]),
+                concurrent=True,
+            )
+
+        axis_x.move.assert_called_once()
+        axis_y.move.assert_called_once()
+        assert "X" in str(exc_info.value) and "Y" in str(exc_info.value)
+
+    def test_successful_moves_do_not_raise(self):
+        axis_x = _make_stub_axis("X")
+        axis_z = _make_stub_axis("Z")
+        axis_x.move = MagicMock(return_value=True)
+        axis_z.move = MagicMock(return_value=True)
+        g = Gantry(axes={"X": axis_x, "Z": axis_z})
+
+        g.move_to(deque([{"X": {"position": 10, "velocity": 20}}, {"Z": {"position": 50, "velocity": 20}}]))
+
+        axis_x.move.assert_called_once()
+        axis_z.move.assert_called_once()
